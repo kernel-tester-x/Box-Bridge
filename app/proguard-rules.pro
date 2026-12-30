@@ -1,0 +1,2 @@
+-keep class com.box.bridge.shell.** { *; }
+-keep class rikka.shizuku.** { *; }

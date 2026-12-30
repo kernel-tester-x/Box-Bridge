@@ -13,8 +13,8 @@ android {
         applicationId = "com.box.bridge"
         minSdk = 31
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.1.1"
 
         ndk.abiFilters += "arm64-v8a"
         vectorDrawables.useSupportLibrary = true
@@ -79,7 +79,7 @@ dependencies {
     implementation("io.ktor:ktor-server-core:3.0.3")
     implementation("io.ktor:ktor-server-cio:3.0.3")
 
-    // Pure-JVM SSH2 client for zero-signup instant Pinggy HTTPS tunnel (bypasses Cloudflare Quick Tunnel NXDOMAIN outage)
+    // Pure-JVM SSH2 client for zero-signup instant Pinggy HTTPS tunnel
     implementation("com.github.mwiede:jsch:2.28.8")
 
     // Networking & Serialization

@@ -3,6 +3,7 @@ package com.box.bridge.tunnel
 import com.box.bridge.service.BridgeState
 import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.JSch
+import com.jcraft.jsch.KeyPair
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.UserInfo
@@ -12,6 +13,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
 import java.util.Properties
 
@@ -29,21 +31,32 @@ class PinggyTunnelManager(
     suspend fun start(localPort: Int, onUrlReady: (String) -> Unit = {}) = withContext(Dispatchers.IO) {
         stop()
         BridgeState.update { it.copy(tunnelStatus = "Connecting Pinggy...") }
-        BridgeState.log("TUNNEL", "Opening instant HTTPS tunnel via a.pinggy.io:443...")
+        BridgeState.log("TUNNEL", "Opening instant HTTPS tunnel via free.pinggy.io:443...")
 
         try {
             val jsch = JSch()
-            val s = jsch.getSession("boxbridge", "a.pinggy.io", 443)
-            s.setPassword("")
+
+            // Generate an ephemeral RSA keypair in memory — Pinggy accepts any SSH public key
+            // on free.pinggy.io without prompting for a password.
+            val keyPair = KeyPair.genKeyPair(jsch, KeyPair.RSA, 2048)
+            val privOut = ByteArrayOutputStream()
+            val pubOut = ByteArrayOutputStream()
+            keyPair.writePrivateKey(privOut)
+            keyPair.writePublicKey(pubOut, "boxbridge")
+            keyPair.dispose()
+            jsch.addIdentity("boxbridge", privOut.toByteArray(), pubOut.toByteArray(), null)
+
+            val s = jsch.getSession("free", "free.pinggy.io", 443)
+            s.setPassword("free")
             s.setConfig(
                 Properties().apply {
                     put("StrictHostKeyChecking", "no")
-                    put("PreferredAuthentications", "none,password,keyboard-interactive")
+                    put("PreferredAuthentications", "publickey,password,keyboard-interactive,none")
                 }
             )
             s.userInfo = object : UserInfo, UIKeyboardInteractive {
                 override fun getPassphrase(): String? = null
-                override fun getPassword(): String = ""
+                override fun getPassword(): String = "free"
                 override fun promptPassword(message: String?): Boolean = true
                 override fun promptPassphrase(message: String?): Boolean = false
                 override fun promptYesNo(message: String?): Boolean = true
@@ -71,7 +84,8 @@ class PinggyTunnelManager(
             channel = ch
 
             val ansiRegex = Regex("\\u001B\\[[;?0-9]*[A-Za-z]")
-            val urlRegex = Regex("https://[a-zA-Z0-9-]+\\.[a-zA-Z0-9.-]*pinggy\\.(?:link|io|online)")
+            // Matches *.a.pinggy.link, *.a.free.pinggy.link, *.run.pinggy-free.link, *.free.pinggy.net, etc.
+            val urlRegex = Regex("https://[a-zA-Z0-9.-]*pinggy[a-zA-Z0-9.-]*\\.[a-z]{2,}")
 
             readerJob = scope.launch(Dispatchers.IO) {
                 var announced = false

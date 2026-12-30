@@ -11,12 +11,16 @@ import android.util.Base64
 import com.box.bridge.service.BridgeState
 import com.box.bridge.shell.ShellEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
@@ -139,7 +143,7 @@ class BridgeTools(private val context: Context) {
         ),
         ToolDescriptor(
             name = "file_read",
-            description = "Reads a text file from the device (with optional tail_lines limit).",
+            description = "Reads a text file from the device (with optional tail_lines or max_bytes limit).",
             inputSchema = buildJsonObject {
                 put("type", "object")
                 put("properties", buildJsonObject {
@@ -283,6 +287,105 @@ class BridgeTools(private val context: Context) {
                 put("required", buildJsonArray { add(JsonPrimitive("command")) })
             },
         ),
+        ToolDescriptor(
+            name = "ui_elements",
+            description = "Captures and parses the live UI tree into a compact list of visible elements with text, content-desc, resource-id, pixel center (x,y), and 0..1000 normalized coords (inspired by Skyphone Atomic Geometry).",
+            inputSchema = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("filter", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Optional case-insensitive substring filter on text/desc/id")
+                    })
+                    put("clickable_only", buildJsonObject {
+                        put("type", "boolean")
+                        put("description", "If true, only return clickable or editable nodes (default false)")
+                    })
+                })
+            },
+        ),
+        ToolDescriptor(
+            name = "tap_element",
+            description = "Finds a live UI element by text, content-desc, or resource-id (case-insensitive substring) and taps (or long-presses) its exact center without hardcoded coordinates.",
+            inputSchema = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("query", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Substring to match against text, content-desc, or resource-id")
+                    })
+                    put("index", buildJsonObject {
+                        put("type", "integer")
+                        put("description", "Zero-based match index if multiple elements match (default 0)")
+                    })
+                    put("long_press", buildJsonObject {
+                        put("type", "boolean")
+                        put("description", "If true, performs a 650ms long press instead of a tap")
+                    })
+                })
+                put("required", buildJsonArray { add(JsonPrimitive("query")) })
+            },
+        ),
+        ToolDescriptor(
+            name = "wait_for_ui",
+            description = "Polls the live UI hierarchy until a target text/desc appears or disappears (e.g. wait until AI generation finishes), eliminating blind sleeps.",
+            inputSchema = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("text", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Case-insensitive substring to watch for in UI text or content-desc")
+                    })
+                    put("mode", buildJsonObject {
+                        put("type", "string")
+                        put("description", "'appear' (default) or 'disappear'")
+                    })
+                    put("timeout_ms", buildJsonObject {
+                        put("type", "integer")
+                        put("description", "Max wait in milliseconds (default 20000, max 60000)")
+                    })
+                    put("poll_ms", buildJsonObject {
+                        put("type", "integer")
+                        put("description", "Poll interval in milliseconds (default 1000, range 400..5000)")
+                    })
+                })
+                put("required", buildJsonArray { add(JsonPrimitive("text")) })
+            },
+        ),
+        ToolDescriptor(
+            name = "run_sequence",
+            description = "Executes a continuous multi-step automation sequence natively on-device in a single MCP call (tap, tap_text, long_press, swipe, text, keyevent, back, home, sleep, wait_for_text, wait_until_gone, shell) and optionally returns the final screenshot, UI elements, and logcat.",
+            inputSchema = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("steps", buildJsonObject {
+                        put("type", "array")
+                        put("description", "Ordered list of step objects, each with 'action' (tap|tap_text|long_press|swipe|text|keyevent|back|home|recents|sleep|wait_for_text|wait_until_gone|shell) and action params")
+                    })
+                    put("include_screenshot", buildJsonObject {
+                        put("type", "boolean")
+                        put("description", "Attach a final JPEG screenshot after the last step (default false)")
+                    })
+                    put("include_ui", buildJsonObject {
+                        put("type", "boolean")
+                        put("description", "Include compact parsed UI elements after the last step (default false)")
+                    })
+                    put("logcat_filter", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Optional grep -E logcat filter to include at the end of the sequence")
+                    })
+                })
+                put("required", buildJsonArray { add(JsonPrimitive("steps")) })
+            },
+        ),
+        ToolDescriptor(
+            name = "bridge_doctor",
+            description = "Runs a fast self-check on Box Bridge (Shizuku/root, screencap, uiautomator, screen geometry, tunnel state, RAM, and tool count) and returns structured JSON.",
+            inputSchema = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {})
+            },
+        ),
     )
 
     suspend fun call(name: String, args: JsonObject): ToolResult {
@@ -305,6 +408,16 @@ class BridgeTools(private val context: Context) {
             "ui_dump" -> uiDump()
             "input_action" -> inputAction(args)
             "run_shell" -> runShell(args.str("command"), args.int("timeout_seconds") ?: 25)
+            "ui_elements" -> uiElements(args.str("filter"), args.bool("clickable_only") ?: false)
+            "tap_element" -> tapElement(args.str("query"), args.int("index") ?: 0, args.bool("long_press") ?: false)
+            "wait_for_ui" -> waitForUi(
+                text = args.str("text"),
+                mode = args.str("mode").ifBlank { "appear" },
+                timeoutMs = (args.int("timeout_ms") ?: 20_000).coerceIn(1_000, 60_000),
+                pollMs = (args.int("poll_ms") ?: 1_000).coerceIn(400, 5_000),
+            )
+            "run_sequence" -> runSequence(args)
+            "bridge_doctor" -> bridgeDoctor()
             else -> ToolResult.text("Unknown tool: $name", isError = true)
         }
         val elapsed = System.currentTimeMillis() - startMs
@@ -601,16 +714,284 @@ class BridgeTools(private val context: Context) {
         return ToolResult.text((res.stdout.ifBlank { res.stderr }).trim(), isError = res.exitCode != 0)
     }
 
+    private data class UiNode(
+        val text: String,
+        val desc: String,
+        val resId: String,
+        val cls: String,
+        val clickable: Boolean,
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int,
+    ) {
+        val cx: Int get() = (left + right) / 2
+        val cy: Int get() = (top + bottom) / 2
+    }
+
+    private suspend fun getScreenSize(): Pair<Int, Int> {
+        val res = ShellEngine.exec("wm size", 5)
+        val m = Regex("(\\d+)x(\\d+)").findAll(res.stdout).lastOrNull()
+        val w = m?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 720
+        val h = m?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 1600
+        return w to h
+    }
+
+    private suspend fun resolveCoord(x: Int, y: Int, normalized: Boolean): Pair<Int, Int> {
+        if (!normalized) return x to y
+        val (w, h) = getScreenSize()
+        return ((x.coerceIn(0, 1000) * w) / 1000) to ((y.coerceIn(0, 1000) * h) / 1000)
+    }
+
+    private fun parseUiNodes(xml: String): List<UiNode> {
+        val nodeRegex = Regex("<node\\s+([^>]+)/?>")
+        val attrRegex = Regex("([a-zA-Z0-9_-]+)=\\"([^\\"]*)\\"")
+        val boundsRegex = Regex("\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]")
+        val out = mutableListOf<UiNode>()
+        for (m in nodeRegex.findAll(xml)) {
+            val attrs = mutableMapOf<String, String>()
+            for (am in attrRegex.findAll(m.groupValues[1])) {
+                attrs[am.groupValues[1]] = am.groupValues[2]
+                    .replace("&amp;", "&")
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&quot;", "\"")
+                    .replace("&#10;", " ")
+            }
+            val text = attrs["text"].orEmpty().trim()
+            val desc = attrs["content-desc"].orEmpty().trim()
+            val resId = attrs["resource-id"].orEmpty().substringAfterLast('/')
+            val clickable = attrs["clickable"] == "true" || attrs["focusable"] == "true"
+            if (text.isEmpty() && desc.isEmpty() && !clickable) continue
+            val bm = boundsRegex.find(attrs["bounds"].orEmpty()) ?: continue
+            val l = bm.groupValues[1].toIntOrNull() ?: continue
+            val t = bm.groupValues[2].toIntOrNull() ?: continue
+            val r = bm.groupValues[3].toIntOrNull() ?: continue
+            val b = bm.groupValues[4].toIntOrNull() ?: continue
+            if (r <= l || b <= t) continue
+            val cls = attrs["class"].orEmpty().substringAfterLast('.')
+            out.add(UiNode(text, desc, resId, cls, clickable, l, t, r, b))
+        }
+        return out
+    }
+
+    private suspend fun dumpAndParseUi(): Pair<List<UiNode>, String?> {
+        val res = ShellEngine.exec("uiautomator dump /data/local/tmp/box_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/box_ui.xml", 15)
+        if (res.exitCode != 0 || res.stdout.isBlank()) {
+            return emptyList<UiNode>() to (res.stderr.ifBlank { "uiautomator dump failed (exit=${res.exitCode})" })
+        }
+        return parseUiNodes(res.stdout) to null
+    }
+
+    private fun formatUiNodes(nodes: List<UiNode>, screenW: Int, screenH: Int, filter: String, clickableOnly: Boolean): String {
+        val q = filter.trim().lowercase()
+        val filtered = nodes.filter { n ->
+            (!clickableOnly || n.clickable) &&
+                (q.isEmpty() || n.text.lowercase().contains(q) || n.desc.lowercase().contains(q) || n.resId.lowercase().contains(q))
+        }
+        if (filtered.isEmpty()) return "(no matching UI elements)"
+        return buildString {
+            appendLine("screen=${screenW}x${screenH} | count=${filtered.size}")
+            filtered.take(80).forEachIndexed { idx, n ->
+                val nx = (n.cx * 1000) / screenW.coerceAtLeast(1)
+                val ny = (n.cy * 1000) / screenH.coerceAtLeast(1)
+                val label = buildString {
+                    if (n.text.isNotEmpty()) append("text=\"${n.text.take(60)}\" ")
+                    if (n.desc.isNotEmpty()) append("desc=\"${n.desc.take(60)}\" ")
+                    if (n.resId.isNotEmpty()) append("id=${n.resId} ")
+                }.trim()
+                appendLine("[$idx] $label | ${n.cls} | px=(${n.cx},${n.cy}) norm=($nx,$ny)${if (n.clickable) " [click]" else ""}")
+            }
+        }.trim()
+    }
+
+    private suspend fun uiElements(filter: String, clickableOnly: Boolean): ToolResult = withContext(Dispatchers.IO) {
+        val (nodes, err) = dumpAndParseUi()
+        if (err != null) return@withContext ToolResult.text(err, isError = true)
+        val (w, h) = getScreenSize()
+        ToolResult.text(formatUiNodes(nodes, w, h, filter, clickableOnly))
+    }
+
+    private suspend fun tapElement(query: String, index: Int, longPress: Boolean): ToolResult = withContext(Dispatchers.IO) {
+        if (query.isBlank()) return@withContext ToolResult.text("query is required", isError = true)
+        val (nodes, err) = dumpAndParseUi()
+        if (err != null) return@withContext ToolResult.text(err, isError = true)
+        val q = query.trim().lowercase()
+        val matches = nodes.filter {
+            it.text.lowercase().contains(q) || it.desc.lowercase().contains(q) || it.resId.lowercase().contains(q)
+        }
+        if (matches.isEmpty()) {
+            return@withContext ToolResult.text("Element not found for query='$query'", isError = true)
+        }
+        val target = matches.getOrElse(index.coerceAtLeast(0)) { matches.first() }
+        val cmd = if (longPress) {
+            "input swipe ${target.cx} ${target.cy} ${target.cx} ${target.cy} 650"
+        } else {
+            "input tap ${target.cx} ${target.cy}"
+        }
+        val res = ShellEngine.exec(cmd, 10)
+        ToolResult.text(
+            "${if (longPress) "long_press" else "tap"} '${target.text.ifBlank { target.desc.ifBlank { target.resId } }}' at (${target.cx},${target.cy}) -> exit=${res.exitCode}",
+            isError = res.exitCode != 0,
+        )
+    }
+
+    private suspend fun waitForUi(text: String, mode: String, timeoutMs: Int, pollMs: Int): ToolResult = withContext(Dispatchers.IO) {
+        if (text.isBlank()) return@withContext ToolResult.text("text is required", isError = true)
+        val wantAppear = !mode.equals("disappear", ignoreCase = true)
+        val q = text.trim().lowercase()
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var polls = 0
+        while (System.currentTimeMillis() <= deadline) {
+            polls++
+            val (nodes, _) = dumpAndParseUi()
+            val found = nodes.any { it.text.lowercase().contains(q) || it.desc.lowercase().contains(q) }
+            if ((wantAppear && found) || (!wantAppear && !found)) {
+                return@withContext ToolResult.text("wait_for_ui($mode, '$text') satisfied after $polls polls")
+            }
+            delay(pollMs.toLong())
+        }
+        ToolResult.text("wait_for_ui($mode, '$text') timed out after ${timeoutMs}ms ($polls polls)", isError = true)
+    }
+
+    private suspend fun runSequence(args: JsonObject): ToolResult = withContext(Dispatchers.IO) {
+        val steps = args["steps"] as? JsonArray
+            ?: return@withContext ToolResult.text("'steps' array is required", isError = true)
+        val logs = mutableListOf<String>()
+        var hadError = false
+
+        for ((i, el) in steps.withIndex()) {
+            val step = runCatching { el.jsonObject }.getOrNull()
+            if (step == null) {
+                logs.add("[$i] invalid step object")
+                hadError = true
+                break
+            }
+            val action = step.str("action").lowercase()
+            val stepRes: ToolResult = when (action) {
+                "tap", "long_press", "swipe", "text", "keyevent", "back", "home", "recents" -> inputAction(step)
+                "tap_text" -> tapElement(
+                    query = step.str("text").ifBlank { step.str("query") },
+                    index = step.int("index") ?: 0,
+                    longPress = step.bool("long_press") ?: false,
+                )
+                "sleep" -> {
+                    val ms = (step.int("ms") ?: 500).coerceIn(50, 30_000)
+                    delay(ms.toLong())
+                    ToolResult.text("slept ${ms}ms")
+                }
+                "wait_for_text" -> waitForUi(
+                    text = step.str("text"),
+                    mode = "appear",
+                    timeoutMs = (step.int("timeout_ms") ?: 15_000).coerceIn(1_000, 60_000),
+                    pollMs = (step.int("poll_ms") ?: 1_000).coerceIn(400, 5_000),
+                )
+                "wait_until_gone" -> waitForUi(
+                    text = step.str("text"),
+                    mode = "disappear",
+                    timeoutMs = (step.int("timeout_ms") ?: 30_000).coerceIn(1_000, 60_000),
+                    pollMs = (step.int("poll_ms") ?: 1_000).coerceIn(400, 5_000),
+                )
+                "shell" -> runShell(step.str("command"), step.int("timeout_seconds") ?: 25)
+                else -> ToolResult.text("Unsupported sequence action: $action", isError = true)
+            }
+            val summary = stepRes.content.firstOrNull()?.get("text")?.jsonPrimitive?.content.orEmpty().replace('\n', ' ').take(180)
+            logs.add("[$i] $action -> ${if (stepRes.isError) "ERR" else "OK"}: $summary")
+            if (stepRes.isError && step.bool("continue_on_error") != true) {
+                hadError = true
+                break
+            }
+        }
+
+        val outBlocks = mutableListOf<JsonObject>()
+        val report = StringBuilder()
+        report.appendLine("=== SEQUENCE (${logs.size}/${steps.size} steps) ===")
+        logs.forEach { report.appendLine(it) }
+
+        if (args.bool("include_ui") == true) {
+            val (nodes, err) = dumpAndParseUi()
+            val (w, h) = getScreenSize()
+            report.appendLine()
+            report.appendLine("=== FINAL_UI ===")
+            report.appendLine(err ?: formatUiNodes(nodes, w, h, "", false))
+        }
+
+        val logFilter = args.str("logcat_filter")
+        if (logFilter.isNotBlank()) {
+            val lc = readLogcat(logFilter, 80)
+            val lcText = lc.content.firstOrNull()?.get("text")?.jsonPrimitive?.content.orEmpty()
+            report.appendLine()
+            report.appendLine("=== LOGCAT ===")
+            report.appendLine(lcText)
+        }
+
+        if (args.bool("include_screenshot") == true) {
+            val shot = screenshot(720, 72)
+            shot.content.firstOrNull { it["type"]?.jsonPrimitive?.content == "image" }?.let { outBlocks.add(it) }
+        }
+
+        outBlocks.add(
+            buildJsonObject {
+                put("type", "text")
+                put("text", report.toString().trim())
+            }
+        )
+        ToolResult(content = outBlocks, isError = hadError)
+    }
+
+    private suspend fun bridgeDoctor(): ToolResult = withContext(Dispatchers.IO) {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val mem = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mem)
+        val (w, h) = getScreenSize()
+        val scOk = ShellEngine.exec("screencap -p /data/local/tmp/box_doc.png && rm -f /data/local/tmp/box_doc.png", 8).exitCode == 0
+        val uiOk = ShellEngine.exec("uiautomator dump /data/local/tmp/box_doc.xml >/dev/null 2>&1 && rm -f /data/local/tmp/box_doc.xml", 12).exitCode == 0
+        val st = BridgeState.state.value
+        val doc = buildJsonObject {
+            put("status", if (scOk && uiOk) "healthy" else "degraded")
+            put("shell", ShellEngine.status.value.label)
+            put("screencapOk", scOk)
+            put("uiautomatorOk", uiOk)
+            put("screen", "${w}x${h}")
+            put("tunnelStatus", st.tunnelStatus)
+            put("publicUrl", st.publicUrl.orEmpty())
+            put("toolCount", descriptors.size)
+            put("freeRamMb", mem.availMem / (1024 * 1024))
+            put("totalRamMb", mem.totalMem / (1024 * 1024))
+        }
+        ToolResult.text(doc.toString())
+    }
+
     private suspend fun inputAction(args: JsonObject): ToolResult {
         val action = args.str("action").lowercase()
+        val norm = args.bool("normalized") == true
         val cmd = when (action) {
-            "tap" -> "input tap ${args.int("x") ?: 0} ${args.int("y") ?: 0}"
-            "swipe" -> "input swipe ${args.int("x") ?: 0} ${args.int("y") ?: 0} ${args.int("x2") ?: 0} ${args.int("y2") ?: 0} ${args.int("duration_ms") ?: 300}"
+            "tap" -> {
+                val (px, py) = resolveCoord(args.int("x") ?: 0, args.int("y") ?: 0, norm)
+                "input tap $px $py"
+            }
+            "long_press" -> {
+                val (px, py) = resolveCoord(args.int("x") ?: 0, args.int("y") ?: 0, norm)
+                val dur = (args.int("duration_ms") ?: 650).coerceIn(250, 3000)
+                "input swipe $px $py $px $py $dur"
+            }
+            "swipe" -> {
+                val (px1, py1) = resolveCoord(args.int("x") ?: 0, args.int("y") ?: 0, norm)
+                val (px2, py2) = resolveCoord(args.int("x2") ?: 0, args.int("y2") ?: 0, norm)
+                "input swipe $px1 $py1 $px2 $py2 ${args.int("duration_ms") ?: 300}"
+            }
             "text" -> {
-                val safe = args.str("value").replace(" ", "%s").replace("'", "")
+                val safe = args.str("value")
+                    .replace("\\", "")
+                    .replace("'", "")
+                    .replace("\"", "")
+                    .replace(" ", "%s")
                 "input text '$safe'"
             }
             "keyevent" -> "input keyevent ${args.str("value").ifBlank { "KEYCODE_ENTER" }}"
+            "back" -> "input keyevent KEYCODE_BACK"
+            "home" -> "input keyevent KEYCODE_HOME"
+            "recents" -> "input keyevent KEYCODE_APP_SWITCH"
             else -> return ToolResult.text("Unsupported action: $action", isError = true)
         }
         val res = ShellEngine.exec(cmd, 15)
@@ -633,4 +1014,7 @@ class BridgeTools(private val context: Context) {
 
     private fun JsonObject.int(key: String): Int? =
         runCatching { this[key]?.jsonPrimitive?.intOrNull }.getOrNull()
+
+    private fun JsonObject.bool(key: String): Boolean? =
+        runCatching { this[key]?.jsonPrimitive?.booleanOrNull }.getOrNull()
 }

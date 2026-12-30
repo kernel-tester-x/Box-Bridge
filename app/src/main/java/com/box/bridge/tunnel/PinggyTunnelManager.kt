@@ -38,17 +38,17 @@ class PinggyTunnelManager(
         stop()
         wantRunning = true
         supervisorJob = scope.launch(Dispatchers.IO) {
-            var backoffMs = 3_000L
+            var backoffMs = 1_500L
             while (isActive && wantRunning) {
                 val connected = runOnce(localPort, onUrlReady)
                 if (!wantRunning || !isActive) break
                 if (connected) {
-                    backoffMs = 3_000L
+                    backoffMs = 1_500L
                 }
                 BridgeState.update { it.copy(tunnelStatus = "Reconnecting Pinggy...") }
                 BridgeState.log("TUNNEL", "Tunnel dropped — auto-reconnecting in ${backoffMs / 1000}s...")
                 delay(backoffMs)
-                backoffMs = (backoffMs * 2).coerceAtMost(15_000L)
+                backoffMs = (backoffMs * 2).coerceAtMost(10_000L)
             }
         }
     }
@@ -76,6 +76,7 @@ class PinggyTunnelManager(
                 Properties().apply {
                     put("StrictHostKeyChecking", "no")
                     put("PreferredAuthentications", "publickey,password,keyboard-interactive,none")
+                    put("TCPKeepAlive", "yes")
                 }
             )
             s.userInfo = object : UserInfo, UIKeyboardInteractive {
@@ -93,7 +94,7 @@ class PinggyTunnelManager(
                     echo: BooleanArray?,
                 ): Array<String> = Array(prompt?.size ?: 0) { "" }
             }
-            s.serverAliveInterval = 12_000
+            s.serverAliveInterval = 8_000
             s.serverAliveCountMax = 3
             s.connect(20_000)
             session = s
@@ -119,7 +120,7 @@ class PinggyTunnelManager(
             )
 
             BufferedReader(InputStreamReader(input)).use { reader ->
-                var rawLine: String? = null
+                var rawLine: String?
                 while (wantRunning && reader.readLine().also { rawLine = it } != null) {
                     val clean = ansiRegex.replace(rawLine ?: "", "").trim()
                     if (clean.isEmpty()) continue

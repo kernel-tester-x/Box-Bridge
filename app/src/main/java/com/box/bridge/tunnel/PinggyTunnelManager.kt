@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
+import java.net.URI
 import java.util.Properties
 
 class PinggyTunnelManager(
@@ -36,8 +37,7 @@ class PinggyTunnelManager(
         try {
             val jsch = JSch()
 
-            // Generate an ephemeral RSA keypair in memory — Pinggy accepts any SSH public key
-            // on free.pinggy.io without prompting for a password.
+            // Ephemeral RSA keypair in memory — Pinggy accepts any SSH public key on free.pinggy.io.
             val keyPair = KeyPair.genKeyPair(jsch, KeyPair.RSA, 2048)
             val privOut = ByteArrayOutputStream()
             val pubOut = ByteArrayOutputStream()
@@ -84,8 +84,16 @@ class PinggyTunnelManager(
             channel = ch
 
             val ansiRegex = Regex("\\u001B\\[[;?0-9]*[A-Za-z]")
-            // Matches *.a.pinggy.link, *.a.free.pinggy.link, *.run.pinggy-free.link, *.free.pinggy.net, etc.
-            val urlRegex = Regex("https://[a-zA-Z0-9.-]*pinggy[a-zA-Z0-9.-]*\\.[a-z]{2,}")
+            val urlRegex = Regex("https://[a-zA-Z0-9.-]+\\.[a-z]{2,}")
+            val ignoredHosts = setOf(
+                "pinggy.io",
+                "www.pinggy.io",
+                "dashboard.pinggy.io",
+                "docs.pinggy.io",
+                "free.pinggy.io",
+                "a.pinggy.io",
+                "pro.pinggy.io",
+            )
 
             readerJob = scope.launch(Dispatchers.IO) {
                 var announced = false
@@ -95,19 +103,28 @@ class PinggyTunnelManager(
                         while (reader.readLine().also { rawLine = it } != null) {
                             val clean = ansiRegex.replace(rawLine ?: "", "").trim()
                             if (clean.isEmpty()) continue
-                            val match = urlRegex.find(clean)
-                            if (match != null && !announced) {
-                                announced = true
-                                val mcpUrl = "${match.value.trimEnd('/')}/mcp"
-                                BridgeState.update {
-                                    it.copy(
-                                        publicUrl = mcpUrl,
-                                        tunnelStatus = "Connected (Pinggy)",
-                                    )
+
+                            val matches = urlRegex.findAll(clean).map { it.value }.toList()
+                            for (candidate in matches) {
+                                val host = runCatching { URI(candidate).host?.lowercase() }.getOrNull().orEmpty()
+                                if (host.isEmpty() || host in ignoredHosts) continue
+                                if (!host.contains("pinggy")) continue
+
+                                if (!announced) {
+                                    announced = true
+                                    val mcpUrl = "${candidate.trimEnd('/')}/mcp"
+                                    BridgeState.update {
+                                        it.copy(
+                                            publicUrl = mcpUrl,
+                                            tunnelStatus = "Connected (Pinggy)",
+                                        )
+                                    }
+                                    BridgeState.log("TUNNEL", "Connected -> $mcpUrl")
+                                    onUrlReady(mcpUrl)
                                 }
-                                BridgeState.log("TUNNEL", "Connected -> $mcpUrl")
-                                onUrlReady(mcpUrl)
-                            } else if (clean.contains("error", ignoreCase = true) || clean.contains("expired", ignoreCase = true)) {
+                            }
+
+                            if (clean.contains("error", ignoreCase = true) || clean.contains("expired", ignoreCase = true)) {
                                 BridgeState.log("TUNNEL", clean.take(180), isError = true)
                             }
                         }

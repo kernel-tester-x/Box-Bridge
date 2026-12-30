@@ -119,7 +119,7 @@ class PinggyTunnelManager(
             )
 
             BufferedReader(InputStreamReader(input)).use { reader ->
-                var rawLine: String?
+                var rawLine: String? = null
                 while (wantRunning && reader.readLine().also { rawLine = it } != null) {
                     val clean = ansiRegex.replace(rawLine ?: "", "").trim()
                     if (clean.isEmpty()) continue

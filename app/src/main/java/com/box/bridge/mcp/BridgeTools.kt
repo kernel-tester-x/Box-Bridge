@@ -654,7 +654,7 @@ class BridgeTools(private val context: Context) {
         }
         val tmpApk = File(context.cacheDir, "bridge_install.apk")
         runCatching {
-            val req = Request.Builder().url(url).header("User-Agent", "BoxBridge/1.2").build()
+            val req = Request.Builder().url(url).header("User-Agent", "BoxBridge/1.3").build()
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("Download failed: HTTP ${resp.code}")
                 val body = resp.body ?: error("Empty response body")
@@ -745,7 +745,7 @@ class BridgeTools(private val context: Context) {
 
     private fun parseUiNodes(xml: String): List<UiNode> {
         val nodeRegex = Regex("<node\\s+([^>]+)/?>")
-        val attrRegex = Regex("([a-zA-Z0-9_-]+)=\\"([^\\"]*)\\"")
+        val attrRegex = Regex("([a-zA-Z0-9_-]+)=\"([^\"]*)\"")
         val boundsRegex = Regex("\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]")
         val out = mutableListOf<UiNode>()
         for (m in nodeRegex.findAll(xml)) {

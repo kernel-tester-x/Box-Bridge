@@ -10,6 +10,8 @@ import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
@@ -27,17 +29,39 @@ class PinggyTunnelManager(
     @Volatile
     private var channel: ChannelShell? = null
 
-    private var readerJob: Job? = null
+    @Volatile
+    private var wantRunning = false
+
+    private var supervisorJob: Job? = null
 
     suspend fun start(localPort: Int, onUrlReady: (String) -> Unit = {}) = withContext(Dispatchers.IO) {
         stop()
+        wantRunning = true
+        supervisorJob = scope.launch(Dispatchers.IO) {
+            var backoffMs = 3_000L
+            while (isActive && wantRunning) {
+                val connected = runOnce(localPort, onUrlReady)
+                if (!wantRunning || !isActive) break
+                if (connected) {
+                    backoffMs = 3_000L
+                }
+                BridgeState.update { it.copy(tunnelStatus = "Reconnecting Pinggy...") }
+                BridgeState.log("TUNNEL", "Tunnel dropped — auto-reconnecting in ${backoffMs / 1000}s...")
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(15_000L)
+            }
+        }
+    }
+
+    private fun runOnce(localPort: Int, onUrlReady: (String) -> Unit): Boolean {
         BridgeState.update { it.copy(tunnelStatus = "Connecting Pinggy...") }
         BridgeState.log("TUNNEL", "Opening instant HTTPS tunnel via free.pinggy.io:443...")
+        var announced = false
+        var s: Session? = null
+        var ch: ChannelShell? = null
 
         try {
             val jsch = JSch()
-
-            // Ephemeral RSA keypair in memory — Pinggy accepts any SSH public key on free.pinggy.io.
             val keyPair = KeyPair.genKeyPair(jsch, KeyPair.RSA, 2048)
             val privOut = ByteArrayOutputStream()
             val pubOut = ByteArrayOutputStream()
@@ -46,7 +70,7 @@ class PinggyTunnelManager(
             keyPair.dispose()
             jsch.addIdentity("boxbridge", privOut.toByteArray(), pubOut.toByteArray(), null)
 
-            val s = jsch.getSession("free", "free.pinggy.io", 443)
+            s = jsch.getSession("free", "free.pinggy.io", 443)
             s.setPassword("free")
             s.setConfig(
                 Properties().apply {
@@ -69,15 +93,14 @@ class PinggyTunnelManager(
                     echo: BooleanArray?,
                 ): Array<String> = Array(prompt?.size ?: 0) { "" }
             }
-            s.serverAliveInterval = 15_000
-            s.serverAliveCountMax = 4
+            s.serverAliveInterval = 12_000
+            s.serverAliveCountMax = 3
             s.connect(20_000)
             session = s
 
-            // Request dynamic remote HTTP/HTTPS reverse forwarding to local Ktor MCP server
             s.setPortForwardingR(0, "127.0.0.1", localPort)
 
-            val ch = s.openChannel("shell") as ChannelShell
+            ch = s.openChannel("shell") as ChannelShell
             ch.setPty(false)
             val input = ch.inputStream
             ch.connect(10_000)
@@ -95,60 +118,54 @@ class PinggyTunnelManager(
                 "pro.pinggy.io",
             )
 
-            readerJob = scope.launch(Dispatchers.IO) {
-                var announced = false
-                try {
-                    BufferedReader(InputStreamReader(input)).use { reader ->
-                        var rawLine: String?
-                        while (reader.readLine().also { rawLine = it } != null) {
-                            val clean = ansiRegex.replace(rawLine ?: "", "").trim()
-                            if (clean.isEmpty()) continue
+            BufferedReader(InputStreamReader(input)).use { reader ->
+                var rawLine: String?
+                while (wantRunning && reader.readLine().also { rawLine = it } != null) {
+                    val clean = ansiRegex.replace(rawLine ?: "", "").trim()
+                    if (clean.isEmpty()) continue
 
-                            val matches = urlRegex.findAll(clean).map { it.value }.toList()
-                            for (candidate in matches) {
-                                val host = runCatching { URI(candidate).host?.lowercase() }.getOrNull().orEmpty()
-                                if (host.isEmpty() || host in ignoredHosts) continue
-                                if (!host.contains("pinggy")) continue
+                    val matches = urlRegex.findAll(clean).map { it.value }.toList()
+                    for (candidate in matches) {
+                        val host = runCatching { URI(candidate).host?.lowercase() }.getOrNull().orEmpty()
+                        if (host.isEmpty() || host in ignoredHosts) continue
+                        if (!host.contains("pinggy")) continue
 
-                                if (!announced) {
-                                    announced = true
-                                    val mcpUrl = "${candidate.trimEnd('/')}/mcp"
-                                    BridgeState.update {
-                                        it.copy(
-                                            publicUrl = mcpUrl,
-                                            tunnelStatus = "Connected (Pinggy)",
-                                        )
-                                    }
-                                    BridgeState.log("TUNNEL", "Connected -> $mcpUrl")
-                                    onUrlReady(mcpUrl)
-                                }
+                        if (!announced) {
+                            announced = true
+                            val mcpUrl = "${candidate.trimEnd('/')}/mcp"
+                            BridgeState.update {
+                                it.copy(
+                                    publicUrl = mcpUrl,
+                                    tunnelStatus = "Connected (Pinggy)",
+                                )
                             }
-
-                            if (clean.contains("error", ignoreCase = true) || clean.contains("expired", ignoreCase = true)) {
-                                BridgeState.log("TUNNEL", clean.take(180), isError = true)
-                            }
+                            BridgeState.log("TUNNEL", "Connected -> $mcpUrl")
+                            onUrlReady(mcpUrl)
                         }
                     }
-                } catch (e: Throwable) {
-                    if (session === s) {
-                        BridgeState.log("TUNNEL", "Pinggy stream closed: ${e.message}", isError = true)
-                    }
-                } finally {
-                    if (session === s) {
-                        BridgeState.update { it.copy(tunnelStatus = "Disconnected") }
-                        BridgeState.log("TUNNEL", "Pinggy session ended (free tunnels last 60m; tap Stop/Start to renew)", isError = true)
+
+                    if (clean.contains("error", ignoreCase = true) || clean.contains("expired", ignoreCase = true)) {
+                        BridgeState.log("TUNNEL", clean.take(180), isError = true)
                     }
                 }
             }
         } catch (e: Throwable) {
-            BridgeState.update { it.copy(tunnelStatus = "Pinggy Error") }
-            BridgeState.log("TUNNEL", "Pinggy failed: ${e.message ?: e.javaClass.simpleName}", isError = true)
+            if (wantRunning) {
+                BridgeState.log("TUNNEL", "Pinggy error: ${e.message ?: e.javaClass.simpleName}", isError = true)
+            }
+        } finally {
+            runCatching { ch?.disconnect() }
+            runCatching { s?.disconnect() }
+            if (channel === ch) channel = null
+            if (session === s) session = null
         }
+        return announced
     }
 
     fun stop() {
-        readerJob?.cancel()
-        readerJob = null
+        wantRunning = false
+        supervisorJob?.cancel()
+        supervisorJob = null
         val ch = channel
         channel = null
         val s = session

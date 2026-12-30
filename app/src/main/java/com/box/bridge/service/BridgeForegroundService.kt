@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.box.bridge.MainActivity
 import com.box.bridge.mcp.McpHttpServer
@@ -28,6 +29,7 @@ class BridgeForegroundService : Service() {
     private lateinit var mcpServer: McpHttpServer
     private lateinit var cloudflareTunnel: CloudflareTunnelManager
     private lateinit var pinggyTunnel: PinggyTunnelManager
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -46,7 +48,7 @@ class BridgeForegroundService : Service() {
                 return START_NOT_STICKY
             }
             else -> {
-                val notif = buildNotification("Starting MCP server & instant HTTPS tunnel...")
+                val notif = buildNotification("Starting MCP server & live HTTPS tunnel...")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
                 } else {
@@ -58,7 +60,26 @@ class BridgeForegroundService : Service() {
         return START_STICKY
     }
 
+    private fun acquireWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) return
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BoxBridge::LiveTunnel").apply {
+                setReferenceCounted(false)
+                acquire(4 * 60 * 60 * 1000L)
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        wakeLock = null
+    }
+
     private fun startBridge() {
+        acquireWakeLock()
         val port = BridgePrefs.getPort(this)
         val mode = BridgePrefs.getTunnelMode(this)
         BridgeState.update {
@@ -96,6 +117,7 @@ class BridgeForegroundService : Service() {
         pinggyTunnel.stop()
         cloudflareTunnel.stop()
         mcpServer.stop()
+        releaseWakeLock()
         BridgeState.update {
             it.copy(
                 running = false,

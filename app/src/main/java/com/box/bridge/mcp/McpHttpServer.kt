@@ -71,8 +71,6 @@ class McpHttpServer(private val context: Context) {
                     call.respondText(payload.toString(), ContentType.Application.Json)
                 }
 
-                // Per MCP Streamable HTTP spec (2025-03-26 / 2025-06-18):
-                // Servers that do not offer an SSE stream on GET /mcp MUST return 405 Method Not Allowed.
                 get("/mcp") {
                     applyCors(call)
                     BridgeState.log("HTTP", "GET /mcp -> 405 (POST Streamable HTTP)")
@@ -176,19 +174,14 @@ class McpHttpServer(private val context: Context) {
                         "tools/call" -> {
                             val toolName = params["name"]?.jsonPrimitive?.content.orEmpty()
                             val toolArgs = params["arguments"] as? JsonObject ?: buildJsonObject {}
-                            val (outputText, isError) = tools.call(toolName, toolArgs)
+                            val toolRes = tools.call(toolName, toolArgs)
                             jsonRpcResult(
                                 id,
                                 buildJsonObject {
                                     put("content", buildJsonArray {
-                                        add(
-                                            buildJsonObject {
-                                                put("type", "text")
-                                                put("text", outputText)
-                                            }
-                                        )
+                                        toolRes.content.forEach { add(it) }
                                     })
-                                    put("isError", isError)
+                                    put("isError", toolRes.isError)
                                 },
                             )
                         }

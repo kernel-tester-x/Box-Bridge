@@ -91,10 +91,6 @@ fun BridgeAppScreen() {
     var showSettings by remember { mutableStateOf(false) }
 
     val c = clear
-    val monoStyle = ClearType.Caption.copy(
-        fontFamily = ExpressiveMonoFontFamily,
-        fontFeatureSettings = "tnum, zero",
-    )
 
     GlassStage(
         wallpaper = GlassSettings.wallpaper,
@@ -114,6 +110,7 @@ fun BridgeAppScreen() {
                     ),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
+                    // 1. Live Endpoint Hero Card
                     item(key = "endpoint_card") {
                         StudioCard(
                             modifier = Modifier.riseIn(delayMs = 0),
@@ -138,7 +135,7 @@ fun BridgeAppScreen() {
                             val displayUrl = state.publicUrl ?: state.localUrl
                             Text(
                                 text = displayUrl,
-                                style = monoStyle,
+                                style = ClearType.Caption.copy(fontFamily = ExpressiveMonoFontFamily, fontFeatureSettings = "tnum, zero"),
                                 color = if (state.publicUrl != null) c.ink else c.inkSoft,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -170,6 +167,7 @@ fun BridgeAppScreen() {
                         }
                     }
 
+                    // 2. Shell Engine Card (Shizuku / Root)
                     item(key = "shell_card") {
                         val ready = shellStatus == ShellStatus.SHIZUKU_READY || shellStatus == ShellStatus.ROOT_READY
                         StudioCard(
@@ -230,6 +228,7 @@ fun BridgeAppScreen() {
                         }
                     }
 
+                    // 3. Exposed MCP Tools Overview
                     item(key = "tools_card") {
                         StudioCard(
                             modifier = Modifier.riseIn(delayMs = 90),
@@ -296,6 +295,7 @@ fun BridgeAppScreen() {
                         }
                     }
 
+                    // 4. Live Activity Stream Header
                     item(key = "logs_header") {
                         Row(
                             modifier = Modifier
@@ -338,7 +338,7 @@ fun BridgeAppScreen() {
                         item(key = "logs_empty") {
                             StudioCard {
                                 Text(
-                                    text = "Tap Start Bridge below to launch the MCP server and Cloudflare HTTPS tunnel.",
+                                    text = "Tap Start Bridge below to launch the MCP server and instant HTTPS tunnel.",
                                     style = ClearType.Caption,
                                     color = c.inkSoft,
                                 )
@@ -346,13 +346,14 @@ fun BridgeAppScreen() {
                         }
                     } else {
                         items(state.logs.take(40)) { entry ->
-                            LogRow(entry, monoStyle)
+                            LogRow(entry)
                         }
                     }
                 }
             }
         },
         chrome = {
+            // Eased top status-bar scrim so scrolling cards fade cleanly
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -366,6 +367,7 @@ fun BridgeAppScreen() {
                     ),
             )
 
+            // Floating Top Refractive Glass Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -409,6 +411,7 @@ fun BridgeAppScreen() {
                 )
             }
 
+            // Floating Bottom Refractive Glass Dock (no stacked glass inside)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -428,6 +431,7 @@ fun BridgeAppScreen() {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    // Primary CTA inside dock (clean solid fill, never nested glass)
                     val primaryTint = if (state.running) Candy.Tomato else Candy.Sky
                     Row(
                         modifier = Modifier
@@ -464,6 +468,7 @@ fun BridgeAppScreen() {
                         )
                     }
 
+                    // Clean glyph button inside dock
                     Box(
                         modifier = Modifier
                             .size(44.dp)
@@ -503,6 +508,7 @@ fun BridgeAppScreen() {
                 }
             }
 
+            // Settings Overlay Sheet
             if (showSettings) {
                 SettingsOverlay(
                     context = context,
@@ -565,7 +571,7 @@ private fun StatusDotPill(text: String, active: Boolean, color: Color) {
 }
 
 @Composable
-private fun LogRow(entry: BridgeLogEntry, monoStyle: androidx.compose.ui.text.TextStyle) {
+private fun LogRow(entry: BridgeLogEntry) {
     val c = clear
     val shape = Squircle(14.dp)
     Row(
@@ -579,19 +585,19 @@ private fun LogRow(entry: BridgeLogEntry, monoStyle: androidx.compose.ui.text.Te
     ) {
         Text(
             text = entry.timestamp,
-            style = monoStyle,
+            style = ClearType.Caption.copy(fontFamily = ExpressiveMonoFontFamily, fontFeatureSettings = "tnum, zero"),
             color = c.inkSoft,
             maxLines = 1,
         )
         Text(
             text = "[${entry.tag}]",
-            style = monoStyle,
+            style = ClearType.Caption.copy(fontFamily = ExpressiveMonoFontFamily, fontFeatureSettings = "tnum, zero"),
             color = if (entry.isError) Candy.Tomato else Candy.Sky,
             maxLines = 1,
         )
         Text(
             text = entry.message,
-            style = monoStyle,
+            style = ClearType.Caption.copy(fontFamily = ExpressiveMonoFontFamily, fontFeatureSettings = "tnum, zero"),
             color = c.ink,
             modifier = Modifier.weight(1f),
         )
@@ -634,8 +640,13 @@ private fun SettingsOverlay(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TunnelMode.entries.forEach { m ->
                     val selected = mode == m
+                    val pillLabel = when (m) {
+                        TunnelMode.PINGGY -> "Pinggy"
+                        TunnelMode.NAMED -> "CF Named"
+                        TunnelMode.QUICK -> "CF Quick"
+                    }
                     GlassPill(
-                        label = if (m == TunnelMode.QUICK) "Quick Tunnel" else "Named Tunnel",
+                        label = pillLabel,
                         tint = if (selected) Candy.Sky else Color.Unspecified,
                         onClick = {
                             mode = m

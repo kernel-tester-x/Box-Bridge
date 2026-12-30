@@ -21,7 +21,7 @@ data class BridgeUiState(
     val localUrl: String = "http://127.0.0.1:8765/mcp",
     val publicUrl: String? = null,
     val tunnelStatus: String = "Offline",
-    val tunnelMode: TunnelMode = TunnelMode.QUICK,
+    val tunnelMode: TunnelMode = TunnelMode.PINGGY,
     val totalRequests: Int = 0,
     val toolHits: Map<String, Int> = emptyMap(),
     val logs: List<BridgeLogEntry> = emptyList(),

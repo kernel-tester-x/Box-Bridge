@@ -4,8 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 
 enum class TunnelMode(val id: String, val label: String) {
-    QUICK("quick", "Quick Tunnel (Zero Setup)"),
-    NAMED("named", "Named Tunnel (Permanent URL)"),
+    PINGGY("pinggy", "Pinggy Instant (Zero Setup)"),
+    NAMED("named", "CF Named (Permanent URL)"),
+    QUICK("quick", "CF Quick (trycloudflare)"),
 }
 
 object BridgePrefs {
@@ -20,8 +21,8 @@ object BridgePrefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     fun getTunnelMode(context: Context): TunnelMode {
-        val raw = prefs(context).getString(KEY_TUNNEL_MODE, TunnelMode.QUICK.id)
-        return TunnelMode.entries.firstOrNull { it.id == raw } ?: TunnelMode.QUICK
+        val raw = prefs(context).getString(KEY_TUNNEL_MODE, TunnelMode.PINGGY.id)
+        return TunnelMode.entries.firstOrNull { it.id == raw } ?: TunnelMode.PINGGY
     }
 
     fun setTunnelMode(context: Context, mode: TunnelMode) {

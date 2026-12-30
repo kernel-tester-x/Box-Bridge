@@ -15,6 +15,7 @@ import io.ktor.server.engine.embeddedServer
 import io.ktor.server.request.header
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.respondText
+import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.options
 import io.ktor.server.routing.post
@@ -28,25 +29,38 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.util.UUID
 
 class McpHttpServer(private val context: Context) {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val tools = BridgeTools(context)
     private var server: EmbeddedServer<*, *>? = null
+    private val sessionId = UUID.randomUUID().toString()
 
     fun start(port: Int) {
         stop()
         server = embeddedServer(CIO, host = "127.0.0.1", port = port) {
             routing {
                 options("/mcp") {
-                    call.response.headers.append(HttpHeaders.AccessControlAllowOrigin, "*")
-                    call.response.headers.append(HttpHeaders.AccessControlAllowHeaders, "Content-Type, Authorization, Mcp-Session-Id")
-                    call.response.headers.append(HttpHeaders.AccessControlAllowMethods, "GET, POST, OPTIONS")
+                    applyCors(call)
                     call.respondText("", status = HttpStatusCode.NoContent)
                 }
 
+                get("/") {
+                    applyCors(call)
+                    val payload = buildJsonObject {
+                        put("status", "ok")
+                        put("app", "Box Bridge")
+                        put("version", BuildConfig.VERSION_NAME)
+                        put("mcp", "/mcp")
+                    }
+                    call.respondText(payload.toString(), ContentType.Application.Json)
+                }
+
                 get("/health") {
+                    applyCors(call)
+                    BridgeState.log("HTTP", "GET /health -> 200 OK")
                     val payload = buildJsonObject {
                         put("status", "ok")
                         put("app", "Box Bridge")
@@ -57,21 +71,31 @@ class McpHttpServer(private val context: Context) {
                     call.respondText(payload.toString(), ContentType.Application.Json)
                 }
 
+                // Per MCP Streamable HTTP spec (2025-03-26 / 2025-06-18):
+                // Servers that do not offer an SSE stream on GET /mcp MUST return 405 Method Not Allowed.
                 get("/mcp") {
-                    if (!checkAuth(call)) return@get
-                    val payload = buildJsonObject {
-                        put("status", "ready")
-                        put("transport", "streamable-http")
-                        put("endpoint", "/mcp")
-                    }
-                    call.respondText(payload.toString(), ContentType.Application.Json)
+                    applyCors(call)
+                    BridgeState.log("HTTP", "GET /mcp -> 405 (POST Streamable HTTP)")
+                    call.response.headers.append(HttpHeaders.Allow, "POST, DELETE, OPTIONS")
+                    call.respondText(
+                        "Method Not Allowed: use POST /mcp for MCP Streamable HTTP",
+                        ContentType.Text.Plain,
+                        HttpStatusCode.MethodNotAllowed,
+                    )
+                }
+
+                delete("/mcp") {
+                    applyCors(call)
+                    BridgeState.log("HTTP", "DELETE /mcp -> 200")
+                    call.respondText("", ContentType.Application.Json, HttpStatusCode.OK)
                 }
 
                 post("/mcp") {
-                    call.response.headers.append(HttpHeaders.AccessControlAllowOrigin, "*")
+                    applyCors(call)
                     if (!checkAuth(call)) return@post
 
                     val raw = runCatching { call.receiveText() }.getOrElse {
+                        BridgeState.log("HTTP", "POST /mcp failed to read body", isError = true)
                         call.respondText(
                             jsonRpcError(null, -32700, "Failed to read body").toString(),
                             ContentType.Application.Json,
@@ -81,6 +105,7 @@ class McpHttpServer(private val context: Context) {
                     }
 
                     val reqObj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrElse {
+                        BridgeState.log("HTTP", "POST /mcp invalid JSON", isError = true)
                         call.respondText(
                             jsonRpcError(null, -32700, "Invalid JSON").toString(),
                             ContentType.Application.Json,
@@ -93,18 +118,23 @@ class McpHttpServer(private val context: Context) {
                     val method = reqObj["method"]?.jsonPrimitive?.content.orEmpty()
                     val params = reqObj["params"] as? JsonObject ?: buildJsonObject {}
 
+                    BridgeState.log("HTTP", "POST /mcp [$method]")
+
                     if (method.startsWith("notifications/")) {
+                        call.response.headers.append("Mcp-Session-Id", sessionId)
                         call.respondText("", ContentType.Application.Json, HttpStatusCode.Accepted)
                         return@post
                     }
 
                     val responseObj = when (method) {
                         "initialize" -> {
-                            BridgeState.log("MCP", "Client connected (initialize)")
+                            val clientVersion = params["protocolVersion"]?.jsonPrimitive?.content
+                                ?.takeIf { it.isNotBlank() } ?: "2025-03-26"
+                            BridgeState.log("MCP", "Client connected (protocol=$clientVersion)")
                             jsonRpcResult(
                                 id,
                                 buildJsonObject {
-                                    put("protocolVersion", "2025-03-26")
+                                    put("protocolVersion", clientVersion)
                                     put("capabilities", buildJsonObject {
                                         put("tools", buildJsonObject { put("listChanged", false) })
                                     })
@@ -117,6 +147,16 @@ class McpHttpServer(private val context: Context) {
                         }
 
                         "ping" -> jsonRpcResult(id, buildJsonObject {})
+
+                        "resources/list" -> jsonRpcResult(
+                            id,
+                            buildJsonObject { put("resources", buildJsonArray {}) },
+                        )
+
+                        "prompts/list" -> jsonRpcResult(
+                            id,
+                            buildJsonObject { put("prompts", buildJsonArray {}) },
+                        )
 
                         "tools/list" -> {
                             val list = buildJsonArray {
@@ -156,6 +196,7 @@ class McpHttpServer(private val context: Context) {
                         else -> jsonRpcError(id, -32601, "Method not found: $method")
                     }
 
+                    call.response.headers.append("Mcp-Session-Id", sessionId)
                     call.respondText(responseObj.toString(), ContentType.Application.Json)
                 }
             }
@@ -164,11 +205,22 @@ class McpHttpServer(private val context: Context) {
         BridgeState.log("MCP", "Streamable HTTP server listening on 127.0.0.1:$port/mcp")
     }
 
+    private fun applyCors(call: ApplicationCall) {
+        call.response.headers.append(HttpHeaders.AccessControlAllowOrigin, "*")
+        call.response.headers.append(
+            HttpHeaders.AccessControlAllowHeaders,
+            "Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Accept",
+        )
+        call.response.headers.append(HttpHeaders.AccessControlExposeHeaders, "Mcp-Session-Id")
+        call.response.headers.append(HttpHeaders.AccessControlAllowMethods, "GET, POST, DELETE, OPTIONS")
+    }
+
     private suspend fun checkAuth(call: ApplicationCall): Boolean {
         val secret = BridgePrefs.getBearerSecret(context)
         if (secret.isBlank()) return true
         val auth = call.request.header(HttpHeaders.Authorization).orEmpty()
         if (auth == "Bearer $secret") return true
+        BridgeState.log("HTTP", "Unauthorized POST /mcp (bad Bearer token)", isError = true)
         call.respondText(
             jsonRpcError(null, -32001, "Unauthorized: invalid Bearer token").toString(),
             ContentType.Application.Json,

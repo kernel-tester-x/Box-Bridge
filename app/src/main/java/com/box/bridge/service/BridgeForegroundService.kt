@@ -15,6 +15,7 @@ import com.box.bridge.MainActivity
 import com.box.bridge.mcp.McpHttpServer
 import com.box.bridge.shell.ShellEngine
 import com.box.bridge.tunnel.CloudflareTunnelManager
+import com.box.bridge.tunnel.PinggyTunnelManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,13 +26,15 @@ class BridgeForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var mcpServer: McpHttpServer
-    private lateinit var tunnelManager: CloudflareTunnelManager
+    private lateinit var cloudflareTunnel: CloudflareTunnelManager
+    private lateinit var pinggyTunnel: PinggyTunnelManager
 
     override fun onCreate() {
         super.onCreate()
         ShellEngine.init(this)
         mcpServer = McpHttpServer(this)
-        tunnelManager = CloudflareTunnelManager(this, serviceScope)
+        cloudflareTunnel = CloudflareTunnelManager(this, serviceScope)
+        pinggyTunnel = PinggyTunnelManager(serviceScope)
         ensureChannel()
     }
 
@@ -43,7 +46,7 @@ class BridgeForegroundService : Service() {
                 return START_NOT_STICKY
             }
             else -> {
-                val notif = buildNotification("Starting MCP server & Cloudflare tunnel...")
+                val notif = buildNotification("Starting MCP server & instant HTTPS tunnel...")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
                 } else {
@@ -68,10 +71,21 @@ class BridgeForegroundService : Service() {
             )
         }
         serviceScope.launch {
+            cloudflareTunnel.stop()
+            pinggyTunnel.stop()
             runCatching { mcpServer.start(port) }.onFailure { e ->
                 BridgeState.log("MCP", "Server start failed: ${e.message}", isError = true)
             }
-            tunnelManager.start(port)
+            when (mode) {
+                TunnelMode.PINGGY -> {
+                    pinggyTunnel.start(port) { url ->
+                        updateNotification("Live • $url")
+                    }
+                }
+                TunnelMode.NAMED, TunnelMode.QUICK -> {
+                    cloudflareTunnel.start(port)
+                }
+            }
             BridgeState.update { it.copy(starting = false) }
             val url = BridgeState.state.value.publicUrl ?: "http://127.0.0.1:$port/mcp"
             updateNotification("Live • $url")
@@ -79,7 +93,8 @@ class BridgeForegroundService : Service() {
     }
 
     private fun stopBridge() {
-        tunnelManager.stop()
+        pinggyTunnel.stop()
+        cloudflareTunnel.stop()
         mcpServer.stop()
         BridgeState.update {
             it.copy(
@@ -99,7 +114,7 @@ class BridgeForegroundService : Service() {
             "Box Bridge Live Service",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Keeps the local MCP server and Cloudflare tunnel active in the background"
+            description = "Keeps the local MCP server and HTTPS tunnel active in the background"
         }
         nm.createNotificationChannel(channel)
     }

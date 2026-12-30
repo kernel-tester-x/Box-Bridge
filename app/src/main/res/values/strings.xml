@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Box Bridge</string>
+    <string name="accessibility_service_description">Provides 10ms in-process UI inspection, instant gestures, and hardware screenshots for Box Bridge MCP automation (replaces slow uiautomator dumps).</string>
 </resources>

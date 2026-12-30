@@ -8,6 +8,8 @@ import android.graphics.BitmapFactory
 import android.os.BatteryManager
 import android.os.Build
 import android.util.Base64
+import android.accessibilityservice.AccessibilityService
+import com.box.bridge.service.BridgeAccessibilityService
 import com.box.bridge.service.BridgeState
 import com.box.bridge.shell.ShellEngine
 import kotlinx.coroutines.Dispatchers
@@ -354,7 +356,7 @@ class BridgeTools(private val context: Context) {
         ),
         ToolDescriptor(
             name = "run_sequence",
-            description = "Executes a continuous multi-step automation sequence natively on-device in a single MCP call (tap, tap_text, long_press, swipe, text, keyevent, back, home, sleep, wait_for_text, wait_until_gone, shell) and optionally returns the final screenshot, UI elements, and logcat.",
+            description = "Executes a continuous multi-step automation sequence natively on-device in a single MCP call using 10ms AccessibilityService (wake, launch_app, tap, tap_text, tap_if_found, wait_and_tap, type_in, long_press, swipe, text, keyevent, back, home, recents, sleep, wait_for_text, wait_until_gone, shell) with zero cloud round-trip gaps.",
             inputSchema = buildJsonObject {
                 put("type", "object")
                 put("properties", buildJsonObject {
@@ -414,7 +416,7 @@ class BridgeTools(private val context: Context) {
                 text = args.str("text"),
                 mode = args.str("mode").ifBlank { "appear" },
                 timeoutMs = (args.int("timeout_ms") ?: 20_000).coerceIn(1_000, 60_000),
-                pollMs = (args.int("poll_ms") ?: 1_000).coerceIn(400, 5_000),
+                pollMs = (args.int("poll_ms") ?: if (BridgeAccessibilityService.isConnected) 150 else 800).coerceIn(80, 5_000),
             )
             "run_sequence" -> runSequence(args)
             "bridge_doctor" -> bridgeDoctor()
@@ -512,19 +514,25 @@ class BridgeTools(private val context: Context) {
     private suspend fun screenshot(maxWidth: Int, quality: Int): ToolResult = withContext(Dispatchers.IO) {
         val safeW = maxWidth.coerceIn(360, 1080)
         val safeQ = quality.coerceIn(40, 90)
-        val tmpPath = "/data/local/tmp/box_bridge_screen.png"
-        val cap = ShellEngine.exec("screencap -p $tmpPath && chmod 644 $tmpPath && dumpsys window | grep -m1 'mCurrentFocus='", 15)
-        if (cap.exitCode != 0) {
-            return@withContext ToolResult.text("screencap failed (exit=${cap.exitCode}): ${cap.stderr}", isError = true)
-        }
-        val localFile = File(context.cacheDir, "bridge_screen.png")
-        val copyRes = ShellEngine.exec("cp $tmpPath '${localFile.absolutePath}' && chmod 644 '${localFile.absolutePath}'", 10)
-        val srcFile = if (copyRes.exitCode == 0 && localFile.exists() && localFile.length() > 0) localFile else File(tmpPath)
-
-        val decoded = runCatching { BitmapFactory.decodeFile(srcFile.absolutePath) }.getOrNull()
-        localFile.delete()
+        var focus = ""
+        var engineTag = "a11y-hw"
+        var decoded: Bitmap? = BridgeAccessibilityService.instance?.captureBitmap()
         if (decoded == null) {
-            return@withContext ToolResult.text("Captured $tmpPath but failed to decode bitmap (copyExit=${copyRes.exitCode})", isError = true)
+            engineTag = "screencap"
+            val tmpPath = "/data/local/tmp/box_bridge_screen.png"
+            val cap = ShellEngine.exec("screencap -p $tmpPath && chmod 644 $tmpPath && dumpsys window | grep -m1 'mCurrentFocus='", 15)
+            if (cap.exitCode != 0) {
+                return@withContext ToolResult.text("screencap failed (exit=${cap.exitCode}): ${cap.stderr}", isError = true)
+            }
+            focus = cap.stdout.trim()
+            val localFile = File(context.cacheDir, "bridge_screen.png")
+            val copyRes = ShellEngine.exec("cp $tmpPath '${localFile.absolutePath}' && chmod 644 '${localFile.absolutePath}'", 10)
+            val srcFile = if (copyRes.exitCode == 0 && localFile.exists() && localFile.length() > 0) localFile else File(tmpPath)
+            decoded = runCatching { BitmapFactory.decodeFile(srcFile.absolutePath) }.getOrNull()
+            localFile.delete()
+            if (decoded == null) {
+                return@withContext ToolResult.text("Captured $tmpPath but failed to decode bitmap (copyExit=${copyRes.exitCode})", isError = true)
+            }
         }
 
         val origW = decoded.width
@@ -546,8 +554,7 @@ class BridgeTools(private val context: Context) {
 
         val jpegBytes = out.toByteArray()
         val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
-        val focus = cap.stdout.trim()
-        val meta = "Screenshot captured: ${origW}x${origH} -> ${outW}x${outH} JPEG (${jpegBytes.size / 1024} KB)\n$focus"
+        val meta = "Screenshot [$engineTag]: ${origW}x${origH} -> ${outW}x${outH} JPEG (${jpegBytes.size / 1024} KB)" + if (focus.isNotBlank()) "\n$focus" else ""
 
         ToolResult(
             content = listOf(
@@ -652,9 +659,10 @@ class BridgeTools(private val context: Context) {
         if (!url.startsWith("https://")) {
             return@withContext ToolResult.text("url must start with https://", isError = true)
         }
-        val tmpApk = File(context.cacheDir, "bridge_install.apk")
+        val stageDir = context.externalCacheDir ?: context.cacheDir
+        val tmpApk = File(stageDir, "bridge_install.apk")
         runCatching {
-            val req = Request.Builder().url(url).header("User-Agent", "BoxBridge/1.3").build()
+            val req = Request.Builder().url(url).header("User-Agent", "BoxBridge/1.4").build()
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("Download failed: HTTP ${resp.code}")
                 val body = resp.body ?: error("Empty response body")
@@ -729,15 +737,16 @@ class BridgeTools(private val context: Context) {
         val cy: Int get() = (top + bottom) / 2
     }
 
-    private suspend fun getScreenSize(): Pair<Int, Int> {
-        val res = ShellEngine.exec("wm size", 5)
-        val m = Regex("(\\d+)x(\\d+)").findAll(res.stdout).lastOrNull()
-        val w = m?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 720
-        val h = m?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 1600
+    private var a11yAutoEnableAttempted = false
+
+    private fun getScreenSize(): Pair<Int, Int> {
+        val dm = context.resources.displayMetrics
+        val w = dm.widthPixels.takeIf { it > 0 } ?: 720
+        val h = dm.heightPixels.takeIf { it > 0 } ?: 1600
         return w to h
     }
 
-    private suspend fun resolveCoord(x: Int, y: Int, normalized: Boolean): Pair<Int, Int> {
+    private fun resolveCoord(x: Int, y: Int, normalized: Boolean): Pair<Int, Int> {
         if (!normalized) return x to y
         val (w, h) = getScreenSize()
         return ((x.coerceIn(0, 1000) * w) / 1000) to ((y.coerceIn(0, 1000) * h) / 1000)
@@ -776,11 +785,44 @@ class BridgeTools(private val context: Context) {
     }
 
     private suspend fun dumpAndParseUi(): Pair<List<UiNode>, String?> {
+        var a11y = BridgeAccessibilityService.instance
+        if (a11y == null && !a11yAutoEnableAttempted) {
+            a11yAutoEnableAttempted = true
+            runCatching { BridgeAccessibilityService.ensureEnabledViaShizuku() }
+            a11y = BridgeAccessibilityService.instance
+        }
+        if (a11y != null) {
+            val fast = runCatching { a11y.dumpNodes() }.getOrNull()
+            if (!fast.isNullOrEmpty()) {
+                return fast.map {
+                    UiNode(it.text, it.desc, it.resId, it.cls, it.clickable, it.left, it.top, it.right, it.bottom)
+                } to null
+            }
+        }
         val res = ShellEngine.exec("uiautomator dump /data/local/tmp/box_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/box_ui.xml", 15)
         if (res.exitCode != 0 || res.stdout.isBlank()) {
             return emptyList<UiNode>() to (res.stderr.ifBlank { "uiautomator dump failed (exit=${res.exitCode})" })
         }
         return parseUiNodes(res.stdout) to null
+    }
+
+    private fun rankNodeMatches(nodes: List<UiNode>, query: String): List<UiNode> {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return emptyList()
+        val wordRegex = Regex("\\b" + Regex.escape(q) + "\\b")
+        return nodes.mapNotNull { n ->
+            val t = n.text.lowercase()
+            val d = n.desc.lowercase()
+            val r = n.resId.lowercase()
+            val score = when {
+                t == q || d == q || r == q -> 0
+                t.startsWith(q) || d.startsWith(q) -> 1
+                wordRegex.containsMatchIn(t) || wordRegex.containsMatchIn(d) -> 2
+                t.contains(q) || d.contains(q) || r.contains(q) -> 3
+                else -> -1
+            }
+            if (score < 0) null else Triple(score, if (n.clickable) 0 else 1, n)
+        }.sortedWith(compareBy({ it.first }, { it.second })).map { it.third }
     }
 
     private fun formatUiNodes(nodes: List<UiNode>, screenW: Int, screenH: Int, filter: String, clickableOnly: Boolean): String {
@@ -790,8 +832,9 @@ class BridgeTools(private val context: Context) {
                 (q.isEmpty() || n.text.lowercase().contains(q) || n.desc.lowercase().contains(q) || n.resId.lowercase().contains(q))
         }
         if (filtered.isEmpty()) return "(no matching UI elements)"
+        val engine = if (BridgeAccessibilityService.isConnected) "a11y" else "uiautomator"
         return buildString {
-            appendLine("screen=${screenW}x${screenH} | count=${filtered.size}")
+            appendLine("screen=${screenW}x${screenH} | count=${filtered.size} | engine=$engine")
             filtered.take(80).forEachIndexed { idx, n ->
                 val nx = (n.cx * 1000) / screenW.coerceAtLeast(1)
                 val ny = (n.cy * 1000) / screenH.coerceAtLeast(1)
@@ -812,27 +855,30 @@ class BridgeTools(private val context: Context) {
         ToolResult.text(formatUiNodes(nodes, w, h, filter, clickableOnly))
     }
 
+    private suspend fun performTapFast(x: Int, y: Int, longPress: Boolean): Pair<Boolean, String> {
+        val a11y = BridgeAccessibilityService.instance
+        if (a11y != null) {
+            val ok = a11y.dispatchTap(x, y, if (longPress) 650L else 35L)
+            if (ok) return true to "a11y"
+        }
+        val cmd = if (longPress) "input swipe $x $y $x $y 650" else "input tap $x $y"
+        val res = ShellEngine.exec(cmd, 10)
+        return (res.exitCode == 0) to "shell(exit=${res.exitCode})"
+    }
+
     private suspend fun tapElement(query: String, index: Int, longPress: Boolean): ToolResult = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext ToolResult.text("query is required", isError = true)
         val (nodes, err) = dumpAndParseUi()
         if (err != null) return@withContext ToolResult.text(err, isError = true)
-        val q = query.trim().lowercase()
-        val matches = nodes.filter {
-            it.text.lowercase().contains(q) || it.desc.lowercase().contains(q) || it.resId.lowercase().contains(q)
-        }
+        val matches = rankNodeMatches(nodes, query)
         if (matches.isEmpty()) {
             return@withContext ToolResult.text("Element not found for query='$query'", isError = true)
         }
         val target = matches.getOrElse(index.coerceAtLeast(0)) { matches.first() }
-        val cmd = if (longPress) {
-            "input swipe ${target.cx} ${target.cy} ${target.cx} ${target.cy} 650"
-        } else {
-            "input tap ${target.cx} ${target.cy}"
-        }
-        val res = ShellEngine.exec(cmd, 10)
+        val (ok, via) = performTapFast(target.cx, target.cy, longPress)
         ToolResult.text(
-            "${if (longPress) "long_press" else "tap"} '${target.text.ifBlank { target.desc.ifBlank { target.resId } }}' at (${target.cx},${target.cy}) -> exit=${res.exitCode}",
-            isError = res.exitCode != 0,
+            "${if (longPress) "long_press" else "tap"} '${target.text.ifBlank { target.desc.ifBlank { target.resId } }}' at (${target.cx},${target.cy}) via $via",
+            isError = !ok,
         )
     }
 
@@ -845,7 +891,7 @@ class BridgeTools(private val context: Context) {
         while (System.currentTimeMillis() <= deadline) {
             polls++
             val (nodes, _) = dumpAndParseUi()
-            val found = nodes.any { it.text.lowercase().contains(q) || it.desc.lowercase().contains(q) }
+            val found = nodes.any { it.text.lowercase().contains(q) || it.desc.lowercase().contains(q) || it.resId.lowercase().contains(q) }
             if ((wantAppear && found) || (!wantAppear && !found)) {
                 return@withContext ToolResult.text("wait_for_ui($mode, '$text') satisfied after $polls polls")
             }
@@ -854,11 +900,57 @@ class BridgeTools(private val context: Context) {
         ToolResult.text("wait_for_ui($mode, '$text') timed out after ${timeoutMs}ms ($polls polls)", isError = true)
     }
 
+    private suspend fun waitAndTap(text: String, timeoutMs: Int, pollMs: Int, index: Int, longPress: Boolean): ToolResult = withContext(Dispatchers.IO) {
+        if (text.isBlank()) return@withContext ToolResult.text("text is required", isError = true)
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var polls = 0
+        while (System.currentTimeMillis() <= deadline) {
+            polls++
+            val (nodes, _) = dumpAndParseUi()
+            val matches = rankNodeMatches(nodes, text)
+            if (matches.isNotEmpty()) {
+                val target = matches.getOrElse(index.coerceAtLeast(0)) { matches.first() }
+                val (ok, via) = performTapFast(target.cx, target.cy, longPress)
+                return@withContext ToolResult.text(
+                    "wait_and_tap '${target.text.ifBlank { target.desc.ifBlank { target.resId } }}' at (${target.cx},${target.cy}) after $polls polls via $via",
+                    isError = !ok,
+                )
+            }
+            delay(pollMs.toLong())
+        }
+        ToolResult.text("wait_and_tap('$text') timed out after ${timeoutMs}ms ($polls polls)", isError = true)
+    }
+
+    private suspend fun typeIn(query: String, value: String, submitQuery: String): ToolResult = withContext(Dispatchers.IO) {
+        val a11y = BridgeAccessibilityService.instance
+        var injected = false
+        if (a11y != null) {
+            injected = runCatching { a11y.setTextByQuery(query, value) }.getOrDefault(false)
+        }
+        if (!injected) {
+            if (query.isNotBlank()) {
+                val tapRes = tapElement(query, 0, false)
+                if (tapRes.isError) return@withContext tapRes
+                delay(250)
+            }
+            val safe = value.replace("\\", "").replace("'", "").replace("\"", "").replace(" ", "%s")
+            val res = ShellEngine.exec("input text '$safe'", 10)
+            if (res.exitCode != 0) return@withContext ToolResult.text("type_in failed: ${res.stderr}", isError = true)
+        }
+        if (submitQuery.isNotBlank()) {
+            delay(150)
+            val sub = waitAndTap(submitQuery, 3_000, 120, 0, false)
+            if (sub.isError) return@withContext sub
+        }
+        ToolResult.text("type_in '$query' (${value.length} chars, via ${if (injected) "a11y" else "shell"})${if (submitQuery.isNotBlank()) " + submit '$submitQuery'" else ""}")
+    }
+
     private suspend fun runSequence(args: JsonObject): ToolResult = withContext(Dispatchers.IO) {
         val steps = args["steps"] as? JsonArray
             ?: return@withContext ToolResult.text("'steps' array is required", isError = true)
         val logs = mutableListOf<String>()
         var hadError = false
+        val defaultPoll = if (BridgeAccessibilityService.isConnected) 150 else 800
 
         for ((i, el) in steps.withIndex()) {
             val step = runCatching { el.jsonObject }.getOrNull()
@@ -869,28 +961,47 @@ class BridgeTools(private val context: Context) {
             }
             val action = step.str("action").lowercase()
             val stepRes: ToolResult = when (action) {
+                "wake" -> runShell("input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard && cmd statusbar collapse", 8)
+                "launch_app" -> launchApp(step.str("package_name").ifBlank { "com.box.gallery" }, step.str("activity"))
                 "tap", "long_press", "swipe", "text", "keyevent", "back", "home", "recents" -> inputAction(step)
                 "tap_text" -> tapElement(
                     query = step.str("text").ifBlank { step.str("query") },
                     index = step.int("index") ?: 0,
                     longPress = step.bool("long_press") ?: false,
                 )
+                "tap_if_found" -> {
+                    val q = step.str("text").ifBlank { step.str("query") }
+                    val res = tapElement(q, step.int("index") ?: 0, step.bool("long_press") ?: false)
+                    if (res.isError) ToolResult.text("skipped '$q' (not found)") else res
+                }
+                "wait_and_tap" -> waitAndTap(
+                    text = step.str("text").ifBlank { step.str("query") },
+                    timeoutMs = (step.int("timeout_ms") ?: 15_000).coerceIn(500, 60_000),
+                    pollMs = (step.int("poll_ms") ?: defaultPoll).coerceIn(80, 5_000),
+                    index = step.int("index") ?: 0,
+                    longPress = step.bool("long_press") ?: false,
+                )
+                "type_in" -> typeIn(
+                    query = step.str("query").ifBlank { step.str("text_field") },
+                    value = step.str("value"),
+                    submitQuery = step.str("submit"),
+                )
                 "sleep" -> {
-                    val ms = (step.int("ms") ?: 500).coerceIn(50, 30_000)
+                    val ms = (step.int("ms") ?: 300).coerceIn(50, 30_000)
                     delay(ms.toLong())
                     ToolResult.text("slept ${ms}ms")
                 }
                 "wait_for_text" -> waitForUi(
                     text = step.str("text"),
                     mode = "appear",
-                    timeoutMs = (step.int("timeout_ms") ?: 15_000).coerceIn(1_000, 60_000),
-                    pollMs = (step.int("poll_ms") ?: 1_000).coerceIn(400, 5_000),
+                    timeoutMs = (step.int("timeout_ms") ?: 15_000).coerceIn(500, 60_000),
+                    pollMs = (step.int("poll_ms") ?: defaultPoll).coerceIn(80, 5_000),
                 )
                 "wait_until_gone" -> waitForUi(
                     text = step.str("text"),
                     mode = "disappear",
-                    timeoutMs = (step.int("timeout_ms") ?: 30_000).coerceIn(1_000, 60_000),
-                    pollMs = (step.int("poll_ms") ?: 1_000).coerceIn(400, 5_000),
+                    timeoutMs = (step.int("timeout_ms") ?: 30_000).coerceIn(500, 60_000),
+                    pollMs = (step.int("poll_ms") ?: defaultPoll).coerceIn(80, 5_000),
                 )
                 "shell" -> runShell(step.str("command"), step.int("timeout_seconds") ?: 25)
                 else -> ToolResult.text("Unsupported sequence action: $action", isError = true)
@@ -944,14 +1055,27 @@ class BridgeTools(private val context: Context) {
         val mem = ActivityManager.MemoryInfo()
         am.getMemoryInfo(mem)
         val (w, h) = getScreenSize()
-        val scOk = ShellEngine.exec("screencap -p /data/local/tmp/box_doc.png && rm -f /data/local/tmp/box_doc.png", 8).exitCode == 0
-        val uiOk = ShellEngine.exec("uiautomator dump /data/local/tmp/box_doc.xml >/dev/null 2>&1 && rm -f /data/local/tmp/box_doc.xml", 12).exitCode == 0
+        if (!BridgeAccessibilityService.isConnected) {
+            runCatching { BridgeAccessibilityService.ensureEnabledViaShizuku() }
+        }
+        val a11yOk = BridgeAccessibilityService.isConnected
+        val t0 = System.currentTimeMillis()
+        val (nodes, uiErr) = dumpAndParseUi()
+        val uiDumpMs = System.currentTimeMillis() - t0
+        val scOk = if (a11yOk) {
+            BridgeAccessibilityService.instance?.captureBitmap()?.also { it.recycle() } != null
+        } else {
+            ShellEngine.exec("screencap -p /data/local/tmp/box_doc.png && rm -f /data/local/tmp/box_doc.png", 8).exitCode == 0
+        }
         val st = BridgeState.state.value
         val doc = buildJsonObject {
-            put("status", if (scOk && uiOk) "healthy" else "degraded")
+            put("status", if (scOk && uiErr == null) "healthy" else "degraded")
             put("shell", ShellEngine.status.value.label)
+            put("accessibilityOk", a11yOk)
+            put("uiEngine", if (a11yOk) "AccessibilityService (fast)" else "uiautomator (fallback)")
+            put("uiDumpMs", uiDumpMs)
+            put("uiNodeCount", nodes.size)
             put("screencapOk", scOk)
-            put("uiautomatorOk", uiOk)
             put("screen", "${w}x${h}")
             put("tunnelStatus", st.tunnelStatus)
             put("publicUrl", st.publicUrl.orEmpty())
@@ -965,6 +1089,31 @@ class BridgeTools(private val context: Context) {
     private suspend fun inputAction(args: JsonObject): ToolResult {
         val action = args.str("action").lowercase()
         val norm = args.bool("normalized") == true
+        val a11y = BridgeAccessibilityService.instance
+
+        if (a11y != null) {
+            when (action) {
+                "tap" -> {
+                    val (px, py) = resolveCoord(args.int("x") ?: 0, args.int("y") ?: 0, norm)
+                    if (a11y.dispatchTap(px, py, 35L)) return ToolResult.text("input tap ($px,$py) -> a11y OK")
+                }
+                "long_press" -> {
+                    val (px, py) = resolveCoord(args.int("x") ?: 0, args.int("y") ?: 0, norm)
+                    val dur = (args.int("duration_ms") ?: 650).coerceIn(250, 3000).toLong()
+                    if (a11y.dispatchTap(px, py, dur)) return ToolResult.text("input long_press ($px,$py) -> a11y OK")
+                }
+                "swipe" -> {
+                    val (px1, py1) = resolveCoord(args.int("x") ?: 0, args.int("y") ?: 0, norm)
+                    val (px2, py2) = resolveCoord(args.int("x2") ?: 0, args.int("y2") ?: 0, norm)
+                    val dur = (args.int("duration_ms") ?: 260).coerceIn(50, 3000).toLong()
+                    if (a11y.dispatchSwipe(px1, py1, px2, py2, dur)) return ToolResult.text("input swipe -> a11y OK")
+                }
+                "back" -> if (a11y.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) return ToolResult.text("input back -> a11y OK")
+                "home" -> if (a11y.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)) return ToolResult.text("input home -> a11y OK")
+                "recents" -> if (a11y.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)) return ToolResult.text("input recents -> a11y OK")
+            }
+        }
+
         val cmd = when (action) {
             "tap" -> {
                 val (px, py) = resolveCoord(args.int("x") ?: 0, args.int("y") ?: 0, norm)

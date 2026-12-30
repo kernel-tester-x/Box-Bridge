@@ -94,7 +94,7 @@ class PinggyTunnelManager(
                     echo: BooleanArray?,
                 ): Array<String> = Array(prompt?.size ?: 0) { "" }
             }
-            s.serverAliveInterval = 8_000
+            s.serverAliveInterval = 5_000
             s.serverAliveCountMax = 3
             s.connect(20_000)
             session = s

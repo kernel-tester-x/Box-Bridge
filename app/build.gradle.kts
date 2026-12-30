@@ -5,6 +5,16 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+import java.util.Base64
+
+val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
+val persistentKeystore = file("box-bridge.jks")
+val encodedKeystore = rootProject.file("tools/ci/signing/box-bridge.jks.b64")
+if (!persistentKeystore.exists() && encodedKeystore.exists()) {
+    val cleanB64 = encodedKeystore.readText().replace(Regex("\\s+"), "")
+    persistentKeystore.writeBytes(Base64.getDecoder().decode(cleanB64))
+}
+
 android {
     namespace = "com.box.bridge"
     compileSdk = 36
@@ -13,16 +23,35 @@ android {
         applicationId = "com.box.bridge"
         minSdk = 31
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.3.0"
+        versionCode = 10 + ciRunNumber
+        versionName = "1.4.0"
 
         ndk.abiFilters += "arm64-v8a"
         vectorDrawables.useSupportLibrary = true
     }
 
+    signingConfigs {
+        if (persistentKeystore.exists()) {
+            create("boxBridge") {
+                storeFile = persistentKeystore
+                storePassword = System.getenv("BOX_BRIDGE_STORE_PASS") ?: "boxbridge2026"
+                keyAlias = System.getenv("BOX_BRIDGE_KEY_ALIAS") ?: "boxbridge"
+                keyPassword = System.getenv("BOX_BRIDGE_KEY_PASS") ?: "boxbridge2026"
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (persistentKeystore.exists()) {
+                signingConfig = signingConfigs.getByName("boxBridge")
+            }
+        }
         release {
             isMinifyEnabled = false
+            if (persistentKeystore.exists()) {
+                signingConfig = signingConfigs.getByName("boxBridge")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

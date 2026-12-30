@@ -92,6 +92,8 @@ class BridgeForegroundService : Service() {
             )
         }
         serviceScope.launch {
+            runCatching { BridgeAccessibilityService.ensureEnabledViaShizuku() }
+
             cloudflareTunnel.stop()
             pinggyTunnel.stop()
             runCatching { mcpServer.start(port) }.onFailure { e ->

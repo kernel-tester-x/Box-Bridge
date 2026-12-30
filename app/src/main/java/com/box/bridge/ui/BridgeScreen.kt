@@ -35,17 +35,21 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +60,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.box.bridge.BuildConfig
 import com.box.bridge.service.BridgeForegroundService
 import com.box.bridge.service.BridgeLogEntry
 import com.box.bridge.service.BridgePrefs
@@ -81,14 +86,22 @@ import com.box.bridge.ui.theme.Candy
 import com.box.bridge.ui.theme.ClearType
 import com.box.bridge.ui.theme.ExpressiveMonoFontFamily
 import com.box.bridge.ui.theme.clear
+import com.box.bridge.update.BridgeUpdater
+import kotlinx.coroutines.launch
 
 @Composable
 fun BridgeAppScreen() {
     val context = LocalContext.current
     val state by BridgeState.state.collectAsState()
     val shellStatus by ShellEngine.status.collectAsState()
+    val updateState by BridgeUpdater.state.collectAsState()
+    val scope = rememberCoroutineScope()
     val feel = rememberFeel()
     var showSettings by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        BridgeUpdater.checkForUpdates(context, silent = true)
+    }
 
     val c = clear
 
@@ -110,7 +123,69 @@ fun BridgeAppScreen() {
                     ),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    // 1. Live Endpoint Hero Card
+                    val availableUpdate = updateState.available
+                    if (availableUpdate != null) {
+                        item(key = "update_card") {
+                            StudioCard(
+                                modifier = Modifier.riseIn(delayMs = 0),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = if (updateState.canUseDelta) "SMART DELTA PATCH" else "UPDATE AVAILABLE",
+                                        style = ClearType.Eyebrow,
+                                        color = Candy.Mint,
+                                    )
+                                    StatusDotPill(
+                                        text = "v${availableUpdate.versionName} (b${availableUpdate.versionCode})",
+                                        active = true,
+                                        color = Candy.Mint,
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = updateState.statusText.ifBlank { "Tap below to patch Box Bridge in-place." },
+                                    style = ClearType.Caption,
+                                    color = c.inkSoft,
+                                )
+                                if (updateState.installing) {
+                                    Spacer(Modifier.height(10.dp))
+                                    LinearProgressIndicator(
+                                        progress = { updateState.progress.coerceIn(0f, 1f) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(Capsule),
+                                        color = Candy.Mint,
+                                        trackColor = c.ink.copy(alpha = 0.12f),
+                                    )
+                                } else {
+                                    Spacer(Modifier.height(10.dp))
+                                    GlassPill(
+                                        label = if (updateState.canUseDelta) "Install Smart Patch" else "Update In-Place",
+                                        icon = Icons.Rounded.SystemUpdate,
+                                        tint = Candy.Mint,
+                                        onClick = {
+                                            feel(Feel.Confirm)
+                                            scope.launch { BridgeUpdater.downloadAndInstall(context) }
+                                        },
+                                    )
+                                }
+                                if (updateState.error != null) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = updateState.error ?: "",
+                                        style = ClearType.Caption,
+                                        color = Candy.Tomato,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     item(key = "endpoint_card") {
                         StudioCard(
                             modifier = Modifier.riseIn(delayMs = 0),
@@ -167,7 +242,6 @@ fun BridgeAppScreen() {
                         }
                     }
 
-                    // 2. Shell Engine Card (Shizuku / Root)
                     item(key = "shell_card") {
                         val ready = shellStatus == ShellStatus.SHIZUKU_READY || shellStatus == ShellStatus.ROOT_READY
                         StudioCard(
@@ -228,18 +302,23 @@ fun BridgeAppScreen() {
                         }
                     }
 
-                    // 3. Exposed MCP Tools Overview
                     item(key = "tools_card") {
                         StudioCard(
                             modifier = Modifier.riseIn(delayMs = 90),
                         ) {
-                            Text(
-                                text = "EXPOSED MCP TOOLS (9)",
-                                style = ClearType.Eyebrow,
-                                color = c.inkSoft,
-                            )
-                            Spacer(Modifier.height(10.dp))
                             val toolNames = listOf(
+                                "bridge_doctor",
+                                "run_sequence",
+                                "ui_elements",
+                                "tap_element",
+                                "wait_for_ui",
+                                "screenshot",
+                                "device_full_telemetry",
+                                "get_crashes",
+                                "run_perf_trace",
+                                "gguf_info",
+                                "file_list",
+                                "file_read",
                                 "install_apk_from_url",
                                 "launch_app",
                                 "force_stop_app",
@@ -250,6 +329,12 @@ fun BridgeAppScreen() {
                                 "device_info",
                                 "run_shell",
                             )
+                            Text(
+                                text = "EXPOSED MCP TOOLS (${toolNames.size})",
+                                style = ClearType.Eyebrow,
+                                color = c.inkSoft,
+                            )
+                            Spacer(Modifier.height(10.dp))
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 toolNames.chunked(2).forEach { pair ->
                                     Row(
@@ -295,7 +380,6 @@ fun BridgeAppScreen() {
                         }
                     }
 
-                    // 4. Live Activity Stream Header
                     item(key = "logs_header") {
                         Row(
                             modifier = Modifier
@@ -353,7 +437,6 @@ fun BridgeAppScreen() {
             }
         },
         chrome = {
-            // Eased top status-bar scrim so scrolling cards fade cleanly
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -367,7 +450,6 @@ fun BridgeAppScreen() {
                     ),
             )
 
-            // Floating Top Refractive Glass Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -411,7 +493,6 @@ fun BridgeAppScreen() {
                 )
             }
 
-            // Floating Bottom Refractive Glass Dock (no stacked glass inside)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -431,7 +512,6 @@ fun BridgeAppScreen() {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Primary CTA inside dock (clean solid fill, never nested glass)
                     val primaryTint = if (state.running) Candy.Tomato else Candy.Sky
                     Row(
                         modifier = Modifier
@@ -468,7 +548,6 @@ fun BridgeAppScreen() {
                         )
                     }
 
-                    // Clean glyph button inside dock
                     Box(
                         modifier = Modifier
                             .size(44.dp)
@@ -508,7 +587,6 @@ fun BridgeAppScreen() {
                 }
             }
 
-            // Settings Overlay Sheet
             if (showSettings) {
                 SettingsOverlay(
                     context = context,
@@ -718,6 +796,49 @@ private fun SettingsOverlay(
                         label = label,
                         tint = if (GlassSettings.wallpaper == wp) Candy.Grape else Color.Unspecified,
                         onClick = { GlassSettings.updateWallpaper(context, wp) },
+                    )
+                }
+            }
+
+            val settingsUpdateState by BridgeUpdater.state.collectAsState()
+            val settingsScope = rememberCoroutineScope()
+            Text(
+                text = "APP UPDATES (v${BuildConfig.VERSION_NAME} b${BuildConfig.VERSION_CODE})",
+                style = ClearType.Eyebrow,
+                color = c.inkSoft,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlassPill(
+                    label = when {
+                        settingsUpdateState.checking -> "Checking..."
+                        settingsUpdateState.available != null -> "Install v${settingsUpdateState.available!!.versionName}"
+                        else -> "Check Updates"
+                    },
+                    icon = Icons.Rounded.SystemUpdate,
+                    tint = if (settingsUpdateState.available != null) Candy.Mint else Color.Unspecified,
+                    enabled = !settingsUpdateState.checking && !settingsUpdateState.installing,
+                    onClick = {
+                        feel(Feel.Tap)
+                        settingsScope.launch {
+                            if (settingsUpdateState.available != null) {
+                                BridgeUpdater.downloadAndInstall(context)
+                            } else {
+                                BridgeUpdater.checkForUpdates(context, silent = false)
+                            }
+                        }
+                    },
+                )
+                if (settingsUpdateState.statusText.isNotBlank()) {
+                    Text(
+                        text = settingsUpdateState.statusText,
+                        style = ClearType.Caption,
+                        color = if (settingsUpdateState.error != null) Candy.Tomato else c.inkSoft,
+                        maxLines = 2,
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }

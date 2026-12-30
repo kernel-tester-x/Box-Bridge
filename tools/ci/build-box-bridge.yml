@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build_apk:
-    name: Build Box Bridge (arm64-v8a + Artefact Liquid Glass + cloudflared)
+    name: Build Box Bridge (Signed + Smart Delta Patch)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -21,6 +21,11 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+
+      - name: Decode persistent Box Bridge signing keystore
+        run: |
+          base64 -d tools/ci/signing/box-bridge.jks.b64 > app/box-bridge.jks
+          ls -lh app/box-bridge.jks
 
       - name: Sync canonical Artefact Liquid Glass engine & fonts from Mobile-Harness
         run: |
@@ -46,15 +51,79 @@ jobs:
         with:
           gradle-version: 8.14
 
-      - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-daemon
+      - name: Build Signed Release APK
+        run: gradle :app:assembleRelease --no-daemon
 
-      - name: Publish APK to GitHub Releases
+      - name: Prepare Release Assets & Smart Delta Patch
+        id: release_prep
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p release_out
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          APK_DST="release_out/Box-Bridge-arm64-v8a.apk"
+          cp "$APK_SRC" "$APK_DST"
+
+          VERSION_NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          VERSION_CODE=$((10 + GITHUB_RUN_NUMBER))
+          TAG="v${VERSION_NAME}-b${GITHUB_RUN_NUMBER}"
+          APK_SHA=$(sha256sum "$APK_DST" | awk '{print $1}')
+          APK_SIZE=$(stat -c%s "$APK_DST")
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+
+          # Attempt to download previous release's Box-Bridge-arm64-v8a.apk for Smart Delta Patch
+          DELTA_URL=""
+          DELTA_SHA=""
+          DELTA_SIZE=0
+          BASE_SHA=""
+
+          PREV_URL=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/latest" \
+            | python3 -c 'import sys,json; d=json.load(sys.stdin); print(next((a["browser_download_url"] for a in d.get("assets",[]) if a["name"]=="Box-Bridge-arm64-v8a.apk"), ""))' || true)
+
+          if [ -n "$PREV_URL" ]; then
+            echo "Found previous release APK: $PREV_URL"
+            if curl -fSL -o /tmp/prev.apk "$PREV_URL"; then
+              BASE_SHA=$(sha256sum /tmp/prev.apk | awk '{print $1}')
+              python3 tools/ci/make_delta.py --verify /tmp/prev.apk "$APK_DST" release_out/box-bridge-delta.bbd
+              DELTA_SHA=$(sha256sum release_out/box-bridge-delta.bbd | awk '{print $1}')
+              DELTA_SIZE=$(stat -c%s release_out/box-bridge-delta.bbd)
+              DELTA_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/box-bridge-delta.bbd"
+            fi
+          fi
+
+          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/Box-Bridge-arm64-v8a.apk"
+
+          python3 - << PYEOF > release_out/update-manifest.json
+          import json
+          print(json.dumps({
+            "versionName": "${VERSION_NAME}",
+            "versionCode": ${VERSION_CODE},
+            "tag": "${TAG}",
+            "apkUrl": "${APK_URL}",
+            "apkSha256": "${APK_SHA}",
+            "apkSize": ${APK_SIZE},
+            "deltaUrl": "${DELTA_URL}",
+            "deltaSha256": "${DELTA_SHA}",
+            "deltaSize": ${DELTA_SIZE},
+            "baseSha256": "${BASE_SHA}",
+            "releaseNotes": "Box Bridge v${VERSION_NAME} (Build ${VERSION_CODE}) — persistent signing, in-app Smart Delta Patch, 10ms Accessibility UI engine, and reactive run_sequence."
+          }, indent=2))
+          PYEOF
+          cat release_out/update-manifest.json
+          ls -lh release_out/
+
+      - name: Publish Signed APK + Smart Delta Patch to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0-${{ github.run_number }}
-          name: Box Bridge v1.0.0 (Build ${{ github.run_number }})
+          tag_name: ${{ steps.release_prep.outputs.tag }}
+          name: Box Bridge v${{ steps.release_prep.outputs.version_name }} (Build ${{ steps.release_prep.outputs.version_code }})
           body: |
-            Zero-Termux Android 12-17 Wireless ADB + Streamable HTTP MCP Bridge with Artefact Liquid Glass UI and embedded Cloudflare Tunnel.
+            - **Persistent Signing Key**: Updates cleanly in-place forever (no more "App not installed").
+            - **In-App Smart Delta Patch**: Auto-checks GitHub Releases and patches only changed bytes directly inside Box Bridge.
+            - **10ms Fast UI Engine**: In-process `BridgeAccessibilityService` + 50ms hardware screenshots + reactive `run_sequence` (`wait_and_tap`, `tap_if_found`, `type_in`) + 5s Pinggy keepalive.
           files: |
-            app/build/outputs/apk/debug/app-debug.apk
+            release_out/*

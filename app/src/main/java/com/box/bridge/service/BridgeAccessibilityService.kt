@@ -4,10 +4,12 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Bundle
+import android.os.Looper
 import android.provider.Settings
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
@@ -19,6 +21,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 data class FastUiNode(
     val text: String,
@@ -38,6 +42,7 @@ data class FastUiNode(
 ) {
     val cx: Int get() = (left + right) / 2
     val cy: Int get() = (top + bottom) / 2
+    val label: String get() = text.ifBlank { desc.ifBlank { resId } }
 }
 
 class BridgeAccessibilityService : AccessibilityService() {
@@ -55,7 +60,7 @@ class BridgeAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        BridgeState.log("A11Y", "Fast UI Engine v2.3 connected (Freefall settle + Opensky controls + 3ms direct click)")
+        BridgeState.log("A11Y", "Skydive Engine v2.4 connected (Visual Ink + Gesture Tap + Kill Switch + Instant Router)")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -71,13 +76,16 @@ class BridgeAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        SkydiveOverlay.hide()
+        LiveStatusOverlay.hide()
         if (instance === this) instance = null
-        BridgeState.log("A11Y", "Fast UI Engine disconnected")
+        BridgeState.log("A11Y", "Skydive Engine disconnected")
         super.onDestroy()
     }
 
     /** Suspends until the next Android window/content change event or timeout. */
     suspend fun awaitUiChange(timeoutMs: Long): Boolean {
+        if (BridgeKillSwitch.isAborted()) return false
         return withTimeoutOrNull(timeoutMs.coerceIn(20L, 5_000L)) {
             uiChangeFlow.first()
             true
@@ -85,11 +93,8 @@ class BridgeAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Port of Freefall's settle.py (Act-or-Wait) using event-driven Accessibility events:
-     * 1. Waits up to [reactTimeoutMs] for the first UI change after [actionStartMs].
-     * 2. Once changed, waits until events stay quiet for [quietMs] (no animation/churn),
-     *    capped at [maxTotalMs] so it never hangs on tickers or spinners.
-     * Returns Pair(changed, elapsedMs).
+     * Port of Freefall's settle.py (Act-or-Wait) using event-driven Accessibility events.
+     * Respects BridgeKillSwitch for instant abort.
      */
     suspend fun awaitSettled(
         actionStartMs: Long,
@@ -102,6 +107,9 @@ class BridgeAccessibilityService : AccessibilityService() {
 
         // Phase 1: wait for first reaction
         while (lastUiChangeMs <= actionStartMs) {
+            if (BridgeKillSwitch.isAborted()) {
+                return false to (System.currentTimeMillis() - actionStartMs)
+            }
             val left = reactDeadline - System.currentTimeMillis()
             if (left <= 0L) {
                 return false to (System.currentTimeMillis() - actionStartMs)
@@ -111,6 +119,9 @@ class BridgeAccessibilityService : AccessibilityService() {
 
         // Phase 2: wait for quiet window (screen finished animating)
         while (true) {
+            if (BridgeKillSwitch.isAborted()) {
+                return true to (System.currentTimeMillis() - actionStartMs)
+            }
             val now = System.currentTimeMillis()
             if (now >= hardDeadline) {
                 return true to (now - actionStartMs)
@@ -129,7 +140,6 @@ class BridgeAccessibilityService : AccessibilityService() {
         val sb = StringBuilder(raw.length)
         var prevSpace = false
         for (ch in raw) {
-            // Drop zero-width/format chars (Freefall elements.py _clean_text)
             val type = Character.getType(ch)
             if (type == Character.FORMAT.toInt()) continue
             if (ch.isWhitespace()) {
@@ -148,7 +158,6 @@ class BridgeAccessibilityService : AccessibilityService() {
 
     fun dumpNodes(): List<FastUiNode> {
         val out = mutableListOf<FastUiNode>()
-        // Prioritize highest-layer windows first (dialogs, sheets, popovers) per Freefall elements.py LAYERS
         val orderedRoots = mutableListOf<Pair<String, AccessibilityNodeInfo>>()
         runCatching {
             val allWins = windows
@@ -221,12 +230,41 @@ class BridgeAccessibilityService : AccessibilityService() {
         return out
     }
 
+    /** Finds the highest-priority visible UI node matching [query] without clicking it. */
+    fun findNodeBounds(query: String, index: Int = 0): FastUiNode? {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return null
+        val nodes = dumpNodes()
+        if (nodes.isEmpty()) return null
+        val wordRegex = Regex("\\b" + Regex.escape(q) + "\\b")
+        val ranked = nodes.mapNotNull { n ->
+            val tl = n.text.lowercase()
+            val dl = n.desc.lowercase()
+            val rl = n.resId.lowercase()
+            val score = when {
+                tl == q || dl == q || rl == q -> 0
+                tl.startsWith(q) || dl.startsWith(q) -> 1
+                wordRegex.containsMatchIn(tl) || wordRegex.containsMatchIn(dl) -> 2
+                tl.contains(q) || dl.contains(q) || rl.contains(q) -> 3
+                else -> -1
+            }
+            if (score >= 0) Triple(score, if (n.clickable) 0 else 1, n) else null
+        }.sortedWith(compareBy({ it.first }, { it.second }))
+        return ranked.getOrElse(index.coerceAtLeast(0)) { ranked.firstOrNull() ?: return null }.third
+    }
+
     /**
-     * Ultra-fast direct AccessibilityNodeInfo click (~3ms, zero gesture animation delay).
-     * Walks up to a clickable parent if the matched text node itself is not clickable.
-     * Searches highest-layer windows (dialogs/sheets) first.
+     * Responsive Skydive tap engine:
+     * - Respects ExecutionMode (GUIDE draws callout without clicking; DRY_RUN previews).
+     * - Respects BridgeKillSwitch.
+     * - In GESTURE mode (default): dispatches a real touch gesture at the node's bounds
+     *   with a live Skydive ripple so apps respond naturally (not like TalkBack!), falling
+     *   back to ACTION_CLICK only if gesture dispatch fails.
+     * - In FAST_DIRECT mode: fires 3ms ACTION_CLICK + Skydive ripple, with automatic
+     *   gesture fallback if the target isn't directly clickable.
      */
     fun clickNodeDirect(query: String, index: Int = 0, longPress: Boolean = false): String? {
+        if (BridgeKillSwitch.isAborted()) return null
         val q = query.trim().lowercase()
         if (q.isEmpty()) return null
         val roots = mutableListOf<AccessibilityNodeInfo>()
@@ -276,12 +314,69 @@ class BridgeAccessibilityService : AccessibilityService() {
         val sorted = matches.sortedWith(compareBy({ it.first }, { it.second }))
         val (label, matchedNode) = sorted.getOrElse(index.coerceAtLeast(0)) { sorted.first() }.third
 
+        val bounds = Rect()
+        matchedNode.getBoundsInScreen(bounds)
+        val hasBounds = bounds.right > bounds.left && bounds.bottom > bounds.top
+        val cx = bounds.centerX()
+        val cy = bounds.centerY()
+
+        // Guide / Dry-Run modes: draw visual callout and DO NOT touch the screen
+        when (BridgeKillSwitch.mode) {
+            BridgeKillSwitch.ExecutionMode.GUIDE -> {
+                if (hasBounds) {
+                    SkydiveOverlay.showCallout(
+                        left = bounds.left,
+                        top = bounds.top,
+                        right = bounds.right,
+                        bottom = bounds.bottom,
+                        title = "${if (longPress) "Long-press" else "Tap"}: $label",
+                        subtitle = "Guide mode · tap here yourself",
+                        accentColor = SkydiveOverlay.COLOR_AMBER,
+                    )
+                }
+                return "[GUIDE] $label"
+            }
+            BridgeKillSwitch.ExecutionMode.DRY_RUN -> {
+                if (hasBounds) {
+                    SkydiveOverlay.showCallout(
+                        left = bounds.left,
+                        top = bounds.top,
+                        right = bounds.right,
+                        bottom = bounds.bottom,
+                        title = "[DRY-RUN] ${if (longPress) "Long-press" else "Tap"}: $label",
+                        subtitle = "Preview at ($cx, $cy) · no touch sent",
+                        accentColor = SkydiveOverlay.COLOR_CYAN,
+                    )
+                }
+                return "[DRY-RUN] $label"
+            }
+            BridgeKillSwitch.ExecutionMode.DRIVE -> Unit
+        }
+
+        // Default GESTURE mode: real smooth touch gesture with live Skydive ripple
+        if (BridgeKillSwitch.tapStyle == BridgeKillSwitch.TapStyle.GESTURE && hasBounds) {
+            val dur = if (longPress) 600L else 38L
+            if (longPress) {
+                SkydiveOverlay.showLongPress(cx, cy, dur, label)
+            } else {
+                SkydiveOverlay.showTap(cx, cy, label)
+            }
+            if (dispatchTapBlocking(cx, cy, dur)) {
+                return label
+            }
+        }
+
+        // Direct ACTION_CLICK path (FAST_DIRECT or fallback) + visual Skydive ripple
         val action = if (longPress) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
         var cur: AccessibilityNodeInfo? = matchedNode
         var hops = 0
         while (cur != null && hops < 6) {
             val capable = if (longPress) cur.isLongClickable else cur.isClickable
             if (capable && cur.performAction(action)) {
+                if (hasBounds) {
+                    if (longPress) SkydiveOverlay.showLongPress(cx, cy, 550L, label)
+                    else SkydiveOverlay.showTap(cx, cy, label)
+                }
                 return label
             }
             cur = cur.parent
@@ -290,8 +385,40 @@ class BridgeAccessibilityService : AccessibilityService() {
         return null
     }
 
+    private fun dispatchTapBlocking(x: Int, y: Int, durationMs: Long): Boolean {
+        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(18L, 3_000L))
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val isMain = Looper.myLooper() == Looper.getMainLooper()
+        if (isMain) {
+            return dispatchGesture(gesture, null, null)
+        }
+        val latch = CountDownLatch(1)
+        var completed = false
+        val dispatched = dispatchGesture(
+            gesture,
+            object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    completed = true
+                    latch.countDown()
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    completed = false
+                    latch.countDown()
+                }
+            },
+            null,
+        )
+        if (!dispatched) return false
+        latch.await((durationMs + 250L).coerceIn(150L, 3_500L), TimeUnit.MILLISECONDS)
+        return completed
+    }
+
     /** Instant in-process text entry on the currently focused input (Unicode/space safe, ~5ms). */
     fun setFocusedText(value: String): Boolean {
+        if (BridgeKillSwitch.isAborted()) return false
+        if (BridgeKillSwitch.mode != BridgeKillSwitch.ExecutionMode.DRIVE) return true
         val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         if (focused != null && focused.isEditable) {
             val args = Bundle().apply {
@@ -302,10 +429,50 @@ class BridgeAccessibilityService : AccessibilityService() {
         return setTextByQuery("", value)
     }
 
-    /** Instant Accessibility scroll on the largest visible scrollable container (~5ms). */
+    /** Instant Accessibility scroll on the largest visible scrollable container (~5ms) with visual trail. */
     fun scrollDirection(direction: String): Boolean {
+        if (BridgeKillSwitch.isAborted()) return false
+        val dir = direction.lowercase()
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.takeIf { it > 0 } ?: 1080
+        val h = dm.heightPixels.takeIf { it > 0 } ?: 2400
+        if (BridgeKillSwitch.mode != BridgeKillSwitch.ExecutionMode.DRIVE) {
+            SkydiveOverlay.showCallout(
+                left = w / 4, top = h / 3, right = (w * 3) / 4, bottom = (h * 2) / 3,
+                title = "[${BridgeKillSwitch.mode.badge}] Scroll $dir",
+                subtitle = "No touch sent",
+                accentColor = SkydiveOverlay.COLOR_AMBER,
+            )
+            return true
+        }
+
+        // Visual swipe hint matching scroll direction
+        when (dir) {
+            "up" -> SkydiveOverlay.showSwipe(w / 2, h / 3, w / 2, (h * 2) / 3, 220L)
+            "left" -> SkydiveOverlay.showSwipe((w * 3) / 4, h / 2, w / 4, h / 2, 220L)
+            "right" -> SkydiveOverlay.showSwipe(w / 4, h / 2, (w * 3) / 4, h / 2, 220L)
+            else -> SkydiveOverlay.showSwipe(w / 2, (h * 2) / 3, w / 2, h / 3, 220L)
+        }
+
+        // In GESTURE mode, real swipe feels much smoother & triggers pull-to-refresh / Compose LazyColumn naturally
+        if (BridgeKillSwitch.tapStyle == BridgeKillSwitch.TapStyle.GESTURE) {
+            val path = Path().apply {
+                when (dir) {
+                    "up" -> { moveTo(w / 2f, h * 0.30f); lineTo(w / 2f, h * 0.74f) }
+                    "left" -> { moveTo(w * 0.80f, h / 2f); lineTo(w * 0.20f, h / 2f) }
+                    "right" -> { moveTo(w * 0.20f, h / 2f); lineTo(w * 0.80f, h / 2f) }
+                    else -> { moveTo(w / 2f, h * 0.74f); lineTo(w / 2f, h * 0.28f) }
+                }
+            }
+            val stroke = GestureDescription.StrokeDescription(path, 0L, 210L)
+            val gesture = GestureDescription.Builder().addStroke(stroke).build()
+            if (dispatchGesture(gesture, null, null)) {
+                return true
+            }
+        }
+
         val root = rootInActiveWindow ?: return false
-        val forward = direction.lowercase() in setOf("down", "right", "forward")
+        val forward = dir in setOf("down", "right", "forward")
         val action = if (forward) {
             AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
         } else {
@@ -334,14 +501,38 @@ class BridgeAccessibilityService : AccessibilityService() {
         return best?.performAction(action) == true
     }
 
-    suspend fun dispatchTap(x: Int, y: Int, durationMs: Long = 25L): Boolean {
+    suspend fun dispatchTap(x: Int, y: Int, durationMs: Long = 35L, label: String = ""): Boolean {
+        if (BridgeKillSwitch.isAborted()) return false
+        if (BridgeKillSwitch.mode != BridgeKillSwitch.ExecutionMode.DRIVE) {
+            SkydiveOverlay.showCallout(
+                left = (x - 42).coerceAtLeast(0),
+                top = (y - 42).coerceAtLeast(0),
+                right = x + 42,
+                bottom = y + 42,
+                title = "[${BridgeKillSwitch.mode.badge}] ${if (durationMs >= 300L) "Long-press" else "Tap"}",
+                subtitle = if (label.isNotBlank()) label else "($x, $y) · no touch sent",
+                accentColor = SkydiveOverlay.COLOR_AMBER,
+            )
+            return true
+        }
+        if (durationMs >= 300L) {
+            SkydiveOverlay.showLongPress(x, y, durationMs, label)
+        } else {
+            SkydiveOverlay.showTap(x, y, label)
+        }
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(15L, 3000L))
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(18L, 3000L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return runGesture(gesture)
     }
 
-    suspend fun dispatchSwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long = 180L): Boolean {
+    suspend fun dispatchSwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long = 200L): Boolean {
+        if (BridgeKillSwitch.isAborted()) return false
+        if (BridgeKillSwitch.mode != BridgeKillSwitch.ExecutionMode.DRIVE) {
+            SkydiveOverlay.showSwipe(x1, y1, x2, y2, durationMs, SkydiveOverlay.COLOR_AMBER)
+            return true
+        }
+        SkydiveOverlay.showSwipe(x1, y1, x2, y2, durationMs)
         val path = Path().apply {
             moveTo(x1.toFloat(), y1.toFloat())
             lineTo(x2.toFloat(), y2.toFloat())
@@ -371,6 +562,7 @@ class BridgeAccessibilityService : AccessibilityService() {
     }
 
     fun setTextByQuery(query: String, value: String): Boolean {
+        if (BridgeKillSwitch.isAborted()) return false
         val root = rootInActiveWindow ?: return false
         val q = query.trim().lowercase()
         var target: AccessibilityNodeInfo? = null
@@ -402,6 +594,22 @@ class BridgeAccessibilityService : AccessibilityService() {
         }
         walk(root, 0)
         val chosen = target ?: fallbackEditable ?: return false
+        val rect = Rect()
+        chosen.getBoundsInScreen(rect)
+        if (BridgeKillSwitch.mode != BridgeKillSwitch.ExecutionMode.DRIVE) {
+            if (rect.right > rect.left && rect.bottom > rect.top) {
+                SkydiveOverlay.showCallout(
+                    left = rect.left, top = rect.top, right = rect.right, bottom = rect.bottom,
+                    title = "[${BridgeKillSwitch.mode.badge}] Type text",
+                    subtitle = value.take(36),
+                    accentColor = SkydiveOverlay.COLOR_AMBER,
+                )
+            }
+            return true
+        }
+        if (rect.right > rect.left && rect.bottom > rect.top) {
+            SkydiveOverlay.showTap(rect.centerX(), rect.centerY(), "Type")
+        }
         chosen.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         chosen.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         val args = Bundle().apply {
@@ -447,6 +655,59 @@ class BridgeAccessibilityService : AccessibilityService() {
             get() = instance != null
 
         private const val SERVICE_COMPONENT = "com.box.bridge/com.box.bridge.service.BridgeAccessibilityService"
+
+        /**
+         * Fuzzy-resolves a human app name ("YouTube", "WhatsApp", "Settings", "Chrome")
+         * OR a package ID ("com.whatsapp") into a real installed package name.
+         */
+        fun resolveAppPackage(context: Context, rawQuery: String): Pair<String, String>? {
+            val q = rawQuery.trim()
+            if (q.isEmpty()) return null
+            val pm = context.packageManager
+
+            // Fast exact package match first
+            if (q.contains('.')) {
+                val directIntent = runCatching { pm.getLaunchIntentForPackage(q) }.getOrNull()
+                if (directIntent != null) {
+                    val label = runCatching {
+                        val ai = pm.getApplicationInfo(q, 0)
+                        pm.getApplicationLabel(ai).toString()
+                    }.getOrDefault(q)
+                    return q to label
+                }
+            }
+
+            val ql = q.lowercase()
+            val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val resolved = runCatching {
+                pm.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
+            }.getOrDefault(emptyList())
+
+            var bestScore = Int.MAX_VALUE
+            var bestPair: Pair<String, String>? = null
+
+            for (ri in resolved) {
+                val pkg = ri.activityInfo?.packageName ?: continue
+                val label = runCatching { ri.loadLabel(pm).toString().trim() }.getOrDefault("")
+                val ll = label.lowercase()
+                val pl = pkg.lowercase()
+                val score = when {
+                    ll == ql -> 0
+                    pl == ql -> 1
+                    ll.startsWith(ql) -> 2
+                    ll.contains(ql) -> 3
+                    pl.substringAfterLast('.') == ql -> 4
+                    pl.contains(ql) -> 5
+                    else -> continue
+                }
+                if (score < bestScore) {
+                    bestScore = score
+                    bestPair = pkg to label.ifBlank { pkg }
+                    if (score == 0) break
+                }
+            }
+            return bestPair
+        }
 
         fun openAccessibilitySettings(context: Context) {
             val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {

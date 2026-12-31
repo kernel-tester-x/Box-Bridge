@@ -2,9 +2,12 @@ package com.box.bridge.mcp
 
 import android.content.Context
 import com.box.bridge.BuildConfig
+import com.box.bridge.service.BridgeAccessibilityService
+import com.box.bridge.service.BridgeKillSwitch
 import com.box.bridge.service.BridgePrefs
 import com.box.bridge.service.BridgeState
 import com.box.bridge.service.LiveStatusOverlay
+import com.box.bridge.service.SkydiveOverlay
 import com.box.bridge.shell.ShellEngine
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -69,7 +72,9 @@ class McpHttpServer(private val context: Context) {
                         put("app", "Box Bridge")
                         put("version", BuildConfig.VERSION_NAME)
                         put("shell", ShellEngine.status.value.label)
-                        put("tools", tools.descriptors.size)
+                        put("mode", BridgeKillSwitch.mode.id)
+                        put("tap_style", BridgeKillSwitch.tapStyle.id)
+                        put("tools", tools.descriptors.size + SkydiveTools.descriptors.size)
                     }
                     call.respondText(payload.toString(), ContentType.Application.Json)
                 }
@@ -161,8 +166,10 @@ class McpHttpServer(private val context: Context) {
 
                         "tools/list" -> {
                             val writeTools = setOf(
-                                "input_action", "tap_element", "run_sequence", "run_shell",
-                                "launch_app", "force_stop_app", "clear_logcat", "install_apk_from_url"
+                                "input_action", "tap_element", "tap_number", "instant_command",
+                                "run_sequence", "run_shell", "launch_app", "force_stop_app",
+                                "clear_logcat", "install_apk_from_url", "set_execution_mode",
+                                "stop_automation",
                             )
                             val list = buildJsonArray {
                                 add(
@@ -170,14 +177,14 @@ class McpHttpServer(private val context: Context) {
                                         put("name", "bridge_exec")
                                         put(
                                             "description",
-                                            "Universal single-permission dispatcher for Box Bridge Android. Runs ANY Box Bridge tool by name (screenshot, ui_elements, tap_element, run_sequence, run_shell, device_full_telemetry, install_apk_from_url, show_status_banner, etc.). Approve once with Always Allow to avoid repeated permission popups."
+                                            "Universal single-permission dispatcher for Box Bridge Android. Runs ANY Box Bridge tool by name (instant_command, show_numbers, tap_number, draw_callout, clear_overlay, set_execution_mode, stop_automation, screenshot, ui_elements, tap_element, run_sequence, run_shell, device_full_telemetry, install_apk_from_url, show_status_banner, etc.). Approve once with Always Allow to avoid repeated permission popups."
                                         )
                                         put("inputSchema", buildJsonObject {
                                             put("type", "object")
                                             put("properties", buildJsonObject {
                                                 put("tool", buildJsonObject {
                                                     put("type", "string")
-                                                    put("description", "Exact Box Bridge tool name (e.g. 'screenshot', 'ui_elements', 'run_shell', 'run_sequence', 'show_status_banner')")
+                                                    put("description", "Exact Box Bridge tool name (e.g. 'instant_command', 'show_numbers', 'tap_number', 'screenshot', 'tap_element', 'run_sequence')")
                                                 })
                                                 put("args", buildJsonObject {
                                                     put("type", "object")
@@ -195,7 +202,7 @@ class McpHttpServer(private val context: Context) {
                                         })
                                     }
                                 )
-                                tools.descriptors.forEach { d ->
+                                (tools.descriptors + SkydiveTools.descriptors).forEach { d ->
                                     val isWrite = d.name in writeTools
                                     add(
                                         buildJsonObject {
@@ -218,7 +225,7 @@ class McpHttpServer(private val context: Context) {
                         "tools/call" -> {
                             val rawToolName = params["name"]?.jsonPrimitive?.content.orEmpty()
                             val rawToolArgs = params["arguments"] as? JsonObject ?: buildJsonObject {}
-                            val (effectiveTool, effectiveArgs) = if (rawToolName == "bridge_exec") {
+                            val (effectiveTool, rawEffectiveArgs) = if (rawToolName == "bridge_exec") {
                                 val targetTool = rawToolArgs["tool"]?.jsonPrimitive?.content.orEmpty().trim()
                                 val targetArgs = rawToolArgs["args"] as? JsonObject ?: buildJsonObject {}
                                 targetTool to targetArgs
@@ -226,11 +233,34 @@ class McpHttpServer(private val context: Context) {
                                 rawToolName to rawToolArgs
                             }
 
+                            // Resolve human app names ("YouTube", "WhatsApp", "Settings") in launch_app
+                            val effectiveArgs = if (effectiveTool == "launch_app") {
+                                val rawPkg = rawEffectiveArgs["package_name"]?.jsonPrimitive?.content
+                                    ?: rawEffectiveArgs["package"]?.jsonPrimitive?.content
+                                    ?: ""
+                                val resolved = if (rawPkg.isNotBlank()) {
+                                    BridgeAccessibilityService.resolveAppPackage(context, rawPkg)
+                                } else null
+                                if (resolved != null) {
+                                    buildJsonObject {
+                                        rawEffectiveArgs.forEach { (k, v) -> put(k, v) }
+                                        put("package_name", resolved.first)
+                                    }
+                                } else {
+                                    rawEffectiveArgs
+                                }
+                            } else {
+                                rawEffectiveArgs
+                            }
+
+                            val safetyBlock = BridgeKillSwitch.isBlockedBySafetyGate(effectiveTool, effectiveArgs)
                             val toolRes = when {
                                 rawToolName == "bridge_exec" && effectiveTool.isBlank() ->
                                     ToolResult.text("bridge_exec requires a non-empty 'tool' name.", isError = true)
                                 rawToolName == "bridge_exec" && effectiveTool == "bridge_exec" ->
                                     ToolResult.text("Recursive bridge_exec calls are not allowed.", isError = true)
+                                safetyBlock != null ->
+                                    ToolResult.text(safetyBlock, isError = true)
                                 effectiveTool == "show_status_banner" -> {
                                     val text = effectiveArgs["text"]?.jsonPrimitive?.content.orEmpty()
                                     val handsOff = effectiveArgs["hands_off"]?.jsonPrimitive?.booleanOrNull ?: false
@@ -243,7 +273,24 @@ class McpHttpServer(private val context: Context) {
                                         ToolResult.text("Status banner shown: $text (handsOff=$handsOff)")
                                     }
                                 }
+                                SkydiveTools.handles(effectiveTool) -> {
+                                    if (effectiveTool != "stop_automation") {
+                                        BridgeKillSwitch.reset()
+                                    }
+                                    BridgeState.recordToolCall(effectiveTool)
+                                    val t0 = System.currentTimeMillis()
+                                    LiveStatusOverlay.onToolStart(effectiveTool, effectiveArgs)
+                                    val res = SkydiveTools.execute(context, effectiveTool, effectiveArgs, tools)
+                                    LiveStatusOverlay.onToolDone(effectiveTool, res.isError)
+                                    BridgeState.log(
+                                        tag = "SKYDIVE",
+                                        message = "$effectiveTool -> ${if (res.isError) "ERR" else "OK"} (${System.currentTimeMillis() - t0}ms)",
+                                        isError = res.isError,
+                                    )
+                                    res
+                                }
                                 else -> {
+                                    BridgeKillSwitch.reset()
                                     LiveStatusOverlay.onToolStart(effectiveTool, effectiveArgs)
                                     val res = tools.call(effectiveTool, effectiveArgs)
                                     LiveStatusOverlay.onToolDone(effectiveTool, res.isError)
@@ -313,6 +360,7 @@ class McpHttpServer(private val context: Context) {
     }
 
     fun stop() {
+        SkydiveOverlay.hide()
         LiveStatusOverlay.hide()
         runCatching { server?.stop(500, 1500) }
         server = null

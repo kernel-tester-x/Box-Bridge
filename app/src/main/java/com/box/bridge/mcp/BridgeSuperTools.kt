@@ -116,7 +116,7 @@ object BridgeSuperTools {
                 if (query.isBlank()) return@withContext ToolResult.text("query is required", isError = true)
                 val a11y = BridgeAccessibilityService.instance
                     ?: return@withContext ToolResult.text("Accessibility service not connected", isError = true)
-                val nodes = a11y.captureElements()
+                val nodes = a11y.dumpNodes()
                 val hits = nodes.filter {
                     it.text.contains(query, ignoreCase = true) ||
                         it.desc.contains(query, ignoreCase = true) ||

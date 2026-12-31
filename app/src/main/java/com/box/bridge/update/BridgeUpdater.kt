@@ -10,6 +10,7 @@ import com.box.bridge.service.BridgeState
 import com.box.bridge.shell.ShellEngine
 import com.box.bridge.shell.ShellStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -162,7 +163,8 @@ object BridgeUpdater {
             statusText = "Preparing update...",
         )
 
-        val updateDir = File(context.externalCacheDir ?: context.cacheDir, "updates").apply { mkdirs() }
+        // Always use internal cacheDir/updates so FileProvider is guaranteed accessible on Android 12-16
+        val updateDir = File(context.cacheDir, "updates").apply { mkdirs() }
         val targetApk = File(updateDir, "Box-Bridge-${manifest.versionCode}.apk")
         targetApk.delete()
 
@@ -186,7 +188,7 @@ object BridgeUpdater {
                     _state.value = _state.value.copy(progress = 0.72f, statusText = "Applying Smart Delta Patch...")
                     applyDeltaPatch(baseApk, patchFile, targetApk)
 
-                    _state.value = _state.value.copy(progress = 0.90f, statusText = "Verifying APK signature & SHA-256...")
+                    _state.value = _state.value.copy(progress = 0.90f, statusText = "Verifying APK SHA-256...")
                     if (manifest.apkSha256.isNotBlank()) {
                         val rebuiltSha = sha256File(targetApk)
                         if (!rebuiltSha.equals(manifest.apkSha256, ignoreCase = true)) {
@@ -225,27 +227,37 @@ object BridgeUpdater {
 
             if (privileged) {
                 val staged = "/data/local/tmp/box_bridge_update.apk"
-                val copyRes = ShellEngine.exec("cp '${targetApk.absolutePath}' '$staged' && chmod 644 '$staged'")
+                val logPath = "/data/local/tmp/bb_upd.log"
+                val copyRes = ShellEngine.exec("cp '${targetApk.absolutePath}' '$staged' && chmod 644 '$staged'", 15)
                 if (copyRes.exitCode == 0) {
-                    BridgeState.log("INFO", "Triggering silent in-place update to v${manifest.versionName} (b${manifest.versionCode})")
+                    BridgeState.log("INFO", "Triggering detached in-place update to v${manifest.versionName} (b${manifest.versionCode})")
                     _state.value = _state.value.copy(
-                        progress = 1f,
-                        statusText = "Updating Box Bridge in-place — relaunching shortly...",
+                        progress = 0.98f,
+                        statusText = "Installing silently via Shizuku...",
                     )
-                    ShellEngine.exec(
-                        "nohup sh -c 'sleep 1; pm install -r $staged && rm -f $staged && monkey -p ${context.packageName} -c android.intent.category.LAUNCHER 1' >/dev/null 2>&1 &"
-                    )
-                    return@withContext
+                    // Detach with setsid + closed stdio so Android stopping com.box.bridge does not kill pm install
+                    val installCmd = "setsid sh -c 'sleep 1; pm install -r -g \"$staged\" > \"$logPath\" 2>&1 && rm -f \"$staged\" && am start -n ${context.packageName}/.MainActivity' </dev/null >/dev/null 2>&1 &"
+                    ShellEngine.exec(installCmd, 8)
+                    // Wait to see if Android replaces and restarts this process; if still alive, fall back cleanly!
+                    delay(4_500L)
+                    val logOut = runCatching { ShellEngine.exec("cat '$logPath' 2>/dev/null", 5).stdout.trim() }.getOrDefault("")
+                    BridgeState.log("WARN", "Silent Shizuku install did not restart app (${logOut.ifBlank { "no output" }}); opening System Installer")
+                } else {
+                    BridgeState.log("WARN", "Shizuku staging failed (exit=${copyRes.exitCode}); opening System Installer")
                 }
             }
 
-            withContext(Dispatchers.Main) {
+            val opened = withContext(Dispatchers.Main) {
                 launchSystemInstaller(context, targetApk)
             }
             _state.value = _state.value.copy(
                 installing = false,
-                progress = 1f,
-                statusText = "Installer opened — tap Update to finish.",
+                progress = if (opened) 1f else 0f,
+                statusText = if (opened) {
+                    "System installer opened — tap Update to finish."
+                } else {
+                    "Enable 'Allow from this source' for Box Bridge, then tap Update again."
+                },
             )
         } catch (e: Exception) {
             _state.value = _state.value.copy(
@@ -256,14 +268,14 @@ object BridgeUpdater {
         }
     }
 
-    private fun launchSystemInstaller(context: Context, apkFile: File) {
+    private fun launchSystemInstaller(context: Context, apkFile: File): Boolean {
         if (!context.packageManager.canRequestPackageInstalls()) {
             val permIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${context.packageName}"),
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(permIntent)
-            return
+            return false
         }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
         val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -272,6 +284,7 @@ object BridgeUpdater {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(intent)
+        return true
     }
 
     private fun downloadFile(url: String, dest: File, onProgress: (Float) -> Unit) {

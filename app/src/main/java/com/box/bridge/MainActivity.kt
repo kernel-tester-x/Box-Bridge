@@ -17,6 +17,7 @@ import com.box.bridge.ui.BridgeAppScreen
 import com.box.bridge.ui.glass.GlassSettings
 import com.box.bridge.ui.glass.MotionSettings
 import com.box.bridge.ui.glass.ProvideGlassHaptics
+import com.box.bridge.ui.glass.Wallpaper
 import com.box.bridge.ui.theme.ClearAppearance
 import com.box.bridge.ui.theme.ClearTheme
 
@@ -27,6 +28,14 @@ class MainActivity : ComponentActivity() {
         GlassSettings.load(this)
         MotionSettings.load(this)
         ClearAppearance.load(this)
+
+        // Default to luminous Aurora wallpaper on first launch so Liquid Glass refracts real color
+        val bridgePrefs = getSharedPreferences("box_bridge_ui", MODE_PRIVATE)
+        if (!bridgePrefs.getBoolean("artefact_v16_migrated", false)) {
+            GlassSettings.updateWallpaper(this, Wallpaper.Aurora)
+            bridgePrefs.edit().putBoolean("artefact_v16_migrated", true).apply()
+        }
+
         ShellEngine.init(this)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

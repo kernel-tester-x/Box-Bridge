@@ -17,7 +17,7 @@ android {
         minSdk = 31
         targetSdk = 36
         versionCode = 10 + ciRunNumber
-        versionName = "1.5.0"
+        versionName = "1.6.0"
 
         ndk.abiFilters += "arm64-v8a"
         vectorDrawables.useSupportLibrary = true

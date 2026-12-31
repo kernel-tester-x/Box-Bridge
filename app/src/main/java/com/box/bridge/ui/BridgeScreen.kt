@@ -20,6 +20,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,11 +40,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
@@ -78,6 +83,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.box.bridge.BuildConfig
 import com.box.bridge.service.BridgeAccessibilityService
 import com.box.bridge.service.BridgeForegroundService
@@ -114,20 +120,170 @@ import com.box.bridge.update.BridgeUpdater
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class BridgeTab(val label: String) {
-    OVERVIEW("Overview"),
-    TOOLS("Tools"),
-    LOGS("Telemetry"),
+/**
+ * Authentic Artefact Desk Card Tones:
+ * Light mode = airy editorial pastels with deep slate ink.
+ * Dark mode = saturated jewel tones with luminous pale ink (matching ArtefactApp/Artefact DarkTones).
+ */
+private enum class DeskTone {
+    Sky,
+    Sage,
+    Lavender,
+    Butter,
+    Orchid,
+    Paper,
 }
 
-private data class ToolCategory(
+private data class DeskPalette(
+    val top: Color,
+    val bottom: Color,
+    val accent: Color,
+    val ink: Color,
+    val inkSoft: Color,
+    val rim: Color,
+)
+
+@Composable
+private fun deskPalette(tone: DeskTone): DeskPalette {
+    val c = clear
+    if (c.clean) {
+        return DeskPalette(
+            top = c.solidPanel,
+            bottom = c.solidPanel,
+            accent = when (tone) {
+                DeskTone.Sky -> Candy.Sky
+                DeskTone.Sage -> Candy.Mint
+                DeskTone.Lavender -> Candy.Grape
+                DeskTone.Butter -> Candy.Tangerine
+                DeskTone.Orchid -> Candy.Bubblegum
+                DeskTone.Paper -> c.inkSoft
+            },
+            ink = c.ink,
+            inkSoft = c.inkSoft,
+            rim = c.line,
+        )
+    }
+    return if (c.dark) {
+        when (tone) {
+            DeskTone.Sky -> DeskPalette(
+                top = Color(0xFF102A4C),
+                bottom = Color(0xFF0A1B33),
+                accent = Color(0xFF60A5FA),
+                ink = Color(0xFFF0F7FF),
+                inkSoft = Color(0xFFB3D2F7),
+                rim = Color(0xFF60A5FA).copy(alpha = 0.28f),
+            )
+            DeskTone.Sage -> DeskPalette(
+                top = Color(0xFF0E322C),
+                bottom = Color(0xFF09211E),
+                accent = Color(0xFF34D399),
+                ink = Color(0xFFECFDF5),
+                inkSoft = Color(0xFFA7F3D0),
+                rim = Color(0xFF34D399).copy(alpha = 0.26f),
+            )
+            DeskTone.Lavender -> DeskPalette(
+                top = Color(0xFF231D4B),
+                bottom = Color(0xFF171334),
+                accent = Color(0xFFA78BFA),
+                ink = Color(0xFFF5F3FF),
+                inkSoft = Color(0xFFDDD6FE),
+                rim = Color(0xFFA78BFA).copy(alpha = 0.28f),
+            )
+            DeskTone.Butter -> DeskPalette(
+                top = Color(0xFF3B2B10),
+                bottom = Color(0xFF261B0A),
+                accent = Color(0xFFFBBF24),
+                ink = Color(0xFFFFFBEB),
+                inkSoft = Color(0xFFFDE68A),
+                rim = Color(0xFFFBBF24).copy(alpha = 0.26f),
+            )
+            DeskTone.Orchid -> DeskPalette(
+                top = Color(0xFF3B1836),
+                bottom = Color(0xFF260F24),
+                accent = Color(0xFFF472B6),
+                ink = Color(0xFFFDF2F8),
+                inkSoft = Color(0xFFFBCFE8),
+                rim = Color(0xFFF472B6).copy(alpha = 0.26f),
+            )
+            DeskTone.Paper -> DeskPalette(
+                top = Color(0xE0161D2F),
+                bottom = Color(0xD4101624),
+                accent = Color(0xFF94A3B8),
+                ink = Color(0xFFF1F5F9),
+                inkSoft = Color(0xFF94A3B8),
+                rim = Color.White.copy(alpha = 0.14f),
+            )
+        }
+    } else {
+        when (tone) {
+            DeskTone.Sky -> DeskPalette(
+                top = Color(0xFFE5F1FF),
+                bottom = Color(0xFFD4E7FF),
+                accent = Color(0xFF0066CC),
+                ink = Color(0xFF0B2545),
+                inkSoft = Color(0xFF2B4C7E),
+                rim = Color.White.copy(alpha = 0.80f),
+            )
+            DeskTone.Sage -> DeskPalette(
+                top = Color(0xFFE2F7EE),
+                bottom = Color(0xFFCFF0E2),
+                accent = Color(0xFF047857),
+                ink = Color(0xFF063226),
+                inkSoft = Color(0xFF225C4B),
+                rim = Color.White.copy(alpha = 0.80f),
+            )
+            DeskTone.Lavender -> DeskPalette(
+                top = Color(0xFFEEEAFF),
+                bottom = Color(0xFFE0D7FF),
+                accent = Color(0xFF5B21B6),
+                ink = Color(0xFF1F1247),
+                inkSoft = Color(0xFF4B3A82),
+                rim = Color.White.copy(alpha = 0.80f),
+            )
+            DeskTone.Butter -> DeskPalette(
+                top = Color(0xFFFFF5D6),
+                bottom = Color(0xFFFFEAB5),
+                accent = Color(0xFFB45309),
+                ink = Color(0xFF3E2204),
+                inkSoft = Color(0xFF784A12),
+                rim = Color.White.copy(alpha = 0.80f),
+            )
+            DeskTone.Orchid -> DeskPalette(
+                top = Color(0xFFFFE8F3),
+                bottom = Color(0xFFFCD6E8),
+                accent = Color(0xFFBE185D),
+                ink = Color(0xFF440B27),
+                inkSoft = Color(0xFF832A54),
+                rim = Color.White.copy(alpha = 0.80f),
+            )
+            DeskTone.Paper -> DeskPalette(
+                top = Color(0xF0FFFFFF),
+                bottom = Color(0xE8F3F6FB),
+                accent = Color(0xFF475569),
+                ink = Color(0xFF0F172A),
+                inkSoft = Color(0xFF475569),
+                rim = Color.White.copy(alpha = 0.85f),
+            )
+        }
+    }
+}
+
+private enum class BridgeShelf(val label: String) {
+    DESK("Desk"),
+    TOOLS("Tools"),
+    LOGS("Logs"),
+}
+
+private data class ToolGroup(
     val title: String,
+    val tone: DeskTone,
     val tools: List<String>,
 )
 
-private val ToolCategories = listOf(
-    ToolCategory(
-        title = "UI & VISION",
+private val ToolGroups = listOf(
+    ToolGroup(
+        title = "UI & Vision",
+        tone = DeskTone.Sky,
         tools = listOf(
             "screenshot",
             "ui_elements",
@@ -138,8 +294,9 @@ private val ToolCategories = listOf(
             "input_action",
         ),
     ),
-    ToolCategory(
-        title = "DEVICE & TELEMETRY",
+    ToolGroup(
+        title = "Device & Telemetry",
+        tone = DeskTone.Lavender,
         tools = listOf(
             "bridge_doctor",
             "device_full_telemetry",
@@ -149,8 +306,9 @@ private val ToolCategories = listOf(
             "gguf_info",
         ),
     ),
-    ToolCategory(
-        title = "APPS, FILES & SHELL",
+    ToolGroup(
+        title = "Apps, Files & Shell",
+        tone = DeskTone.Sage,
         tools = listOf(
             "install_apk_from_url",
             "launch_app",
@@ -164,7 +322,7 @@ private val ToolCategories = listOf(
     ),
 )
 
-private val TotalToolCount = ToolCategories.sumOf { it.tools.size }
+private val TotalToolCount = ToolGroups.sumOf { it.tools.size }
 
 @Composable
 fun BridgeAppScreen() {
@@ -175,7 +333,7 @@ fun BridgeAppScreen() {
     val scope = rememberCoroutineScope()
     val feel = rememberFeel()
 
-    var activeTab by remember { mutableStateOf(BridgeTab.OVERVIEW) }
+    var activeShelf by remember { mutableStateOf(BridgeShelf.DESK) }
     var showSettings by remember { mutableStateOf(false) }
     var copiedRecently by remember { mutableStateOf(false) }
     var a11yConnected by remember { mutableStateOf(BridgeAccessibilityService.isConnected) }
@@ -185,7 +343,6 @@ fun BridgeAppScreen() {
         BridgeUpdater.checkForUpdates(context, silent = true)
     }
 
-    // Lightweight status sync for the 10ms Accessibility Engine
     LaunchedEffect(state.running, shellStatus) {
         a11yConnected = BridgeAccessibilityService.isConnected
     }
@@ -199,6 +356,7 @@ fun BridgeAppScreen() {
 
     val c = clear
     val shellReady = shellStatus == ShellStatus.SHIZUKU_READY || shellStatus == ShellStatus.ROOT_READY
+    val isLive = state.running && state.publicUrl != null
 
     GlassStage(
         wallpaper = GlassSettings.wallpaper,
@@ -213,75 +371,123 @@ fun BridgeAppScreen() {
                     contentPadding = PaddingValues(
                         start = 18.dp,
                         end = 18.dp,
-                        top = 92.dp,
-                        bottom = 124.dp,
+                        top = 78.dp,
+                        bottom = 128.dp,
                     ),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    // Segmented Tab Strip (high-contrast monochrome DeskChips)
-                    item(key = "tab_strip") {
+                    // Editorial Artefact Desk Title (airy grotesque headline right on the canvas)
+                    item(key = "desk_title") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp, bottom = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                isLive -> Candy.Mint
+                                                state.starting -> Candy.Tangerine
+                                                else -> c.inkFaint
+                                            },
+                                        ),
+                                )
+                                Text(
+                                    text = when {
+                                        isLive -> "ONLINE · ${state.tunnelMode.name} · v${BuildConfig.VERSION_NAME}"
+                                        state.starting -> "CONNECTING TUNNEL..."
+                                        else -> "STANDBY · v${BuildConfig.VERSION_NAME}"
+                                    },
+                                    style = ClearType.Eyebrow,
+                                    color = if (isLive) Candy.Mint else c.inkSoft,
+                                )
+                            }
+                            Text(
+                                text = "Box Bridge",
+                                style = ClearType.Headline.copy(
+                                    fontSize = 36.sp,
+                                    lineHeight = 42.sp,
+                                    letterSpacing = (-0.8).sp,
+                                ),
+                                color = c.hero,
+                            )
+                        }
+                    }
+
+                    // Artefact Shelf Filter Chips (monochrome DeskChips)
+                    item(key = "shelf_chips") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            BridgeTab.entries.forEach { tab ->
-                                val chipLabel = when (tab) {
-                                    BridgeTab.OVERVIEW -> tab.label
-                                    BridgeTab.TOOLS -> "${tab.label} ($TotalToolCount)"
-                                    BridgeTab.LOGS -> if (state.logs.isEmpty()) tab.label else "${tab.label} (${state.logs.size})"
+                            BridgeShelf.entries.forEach { shelf ->
+                                val chipLabel = when (shelf) {
+                                    BridgeShelf.DESK -> shelf.label
+                                    BridgeShelf.TOOLS -> "${shelf.label} · $TotalToolCount"
+                                    BridgeShelf.LOGS -> if (state.logs.isEmpty()) shelf.label else "${shelf.label} · ${state.logs.size}"
                                 }
                                 GlassChip(
                                     label = chipLabel,
-                                    selected = activeTab == tab,
-                                    onClick = { activeTab = tab },
+                                    selected = activeShelf == shelf,
+                                    onClick = { activeShelf = shelf },
                                 )
                             }
                         }
                     }
 
-                    when (activeTab) {
-                        BridgeTab.OVERVIEW -> {
-                            // 0. Smart Delta Update Banner (only when newer build exists)
+                    when (activeShelf) {
+                        BridgeShelf.DESK -> {
+                            // 0. Smart Delta Patch Card (Mint / Sage Jewel)
                             val availableUpdate = updateState.available
                             if (availableUpdate != null) {
                                 item(key = "update_card") {
-                                    StudioCard(modifier = Modifier.riseIn(delayMs = 0)) {
+                                    ArtefactDeskCard(
+                                        tone = DeskTone.Sage,
+                                        modifier = Modifier.riseIn(delayMs = 0),
+                                    ) { p ->
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Text(
-                                                text = if (updateState.canUseDelta) "SMART DELTA PATCH" else "UPDATE AVAILABLE",
-                                                style = ClearType.Eyebrow,
-                                                color = Candy.Mint,
+                                                text = if (updateState.canUseDelta) "Smart Delta Patch" else "Update Ready",
+                                                style = ClearType.Title,
+                                                color = p.ink,
                                             )
-                                            StatusDotPill(
-                                                text = "v${availableUpdate.versionName} (b${availableUpdate.versionCode})",
-                                                active = true,
-                                                color = Candy.Mint,
+                                            ToneBadge(
+                                                text = "v${availableUpdate.versionName}",
+                                                accent = p.accent,
                                             )
                                         }
                                         Spacer(Modifier.height(6.dp))
                                         Text(
-                                            text = updateState.statusText.ifBlank { "Tap below to patch Box Bridge in-place." },
-                                            style = ClearType.Caption,
-                                            color = c.inkSoft,
+                                            text = updateState.statusText.ifBlank { "Patch Box Bridge in-place with one tap." },
+                                            style = ClearType.Body,
+                                            color = p.inkSoft,
                                         )
                                         if (updateState.installing) {
-                                            Spacer(Modifier.height(10.dp))
+                                            Spacer(Modifier.height(12.dp))
                                             LinearProgressIndicator(
                                                 progress = { updateState.progress.coerceIn(0f, 1f) },
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(6.dp)
+                                                    .height(7.dp)
                                                     .clip(Capsule),
-                                                color = Candy.Mint,
-                                                trackColor = c.ink.copy(alpha = 0.12f),
+                                                color = p.accent,
+                                                trackColor = p.ink.copy(alpha = 0.14f),
                                             )
                                         } else {
-                                            Spacer(Modifier.height(12.dp))
+                                            Spacer(Modifier.height(14.dp))
                                             GlassPill(
                                                 label = if (updateState.canUseDelta) "Install Smart Patch" else "Update In-Place",
                                                 icon = Icons.Rounded.SystemUpdate,
@@ -304,45 +510,73 @@ fun BridgeAppScreen() {
                                 }
                             }
 
-                            // 1. Hero Endpoint & KPI Card
-                            item(key = "hero_endpoint") {
-                                val innerShape = Squircle(concentricRadius(24.dp, 16.dp))
+                            // 1. Hero Endpoint Card (Sky Jewel — Full Width)
+                            item(key = "hero_sky") {
+                                val innerShape = Squircle(concentricRadius(28.dp, 18.dp))
                                 val displayUrl = state.publicUrl ?: state.localUrl
-                                val isLive = state.running && state.publicUrl != null
 
-                                StudioCard(modifier = Modifier.riseIn(delayMs = 0)) {
+                                ArtefactDeskCard(
+                                    tone = DeskTone.Sky,
+                                    modifier = Modifier.riseIn(delayMs = 0),
+                                    onClick = if (state.publicUrl != null) {
+                                        {
+                                            feel(Feel.Confirm)
+                                            copyToClipboard(context, "Box Bridge MCP URL", state.publicUrl!!)
+                                            copiedRecently = true
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                ) { p ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text(
-                                            text = "MCP ENDPOINT",
-                                            style = ClearType.Eyebrow,
-                                            color = c.inkSoft,
-                                        )
-                                        StatusDotPill(
-                                            text = if (state.running) state.tunnelStatus else "Offline",
-                                            active = isLive,
-                                            color = if (isLive) Candy.Mint else if (state.starting) Candy.Tangerine else c.inkSoft,
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(38.dp)
+                                                    .clip(Squircle(12.dp))
+                                                    .background(p.accent.copy(alpha = 0.20f)),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Hub,
+                                                    contentDescription = null,
+                                                    tint = p.accent,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                            Column {
+                                                Text(
+                                                    text = "MCP Endpoint",
+                                                    style = ClearType.Title,
+                                                    color = p.ink,
+                                                )
+                                                Text(
+                                                    text = if (isLive) state.tunnelStatus else "Tap Start Bridge below",
+                                                    style = ClearType.Caption,
+                                                    color = p.inkSoft,
+                                                )
+                                            }
+                                        }
+                                        ToneBadge(
+                                            text = if (copiedRecently) "Copied" else if (isLive) "Live" else "Local",
+                                            accent = if (copiedRecently || isLive) Candy.Mint else p.accent,
                                         )
                                     }
 
-                                    Spacer(Modifier.height(12.dp))
+                                    Spacer(Modifier.height(14.dp))
 
-                                    // Concentric Monospace Endpoint Box (tappable to copy)
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(innerShape)
-                                            .background(c.ink.copy(alpha = if (c.dark) 0.06f else 0.045f))
-                                            .border(0.75.dp, c.line, innerShape)
-                                            .clickable(enabled = state.publicUrl != null) {
-                                                val url = state.publicUrl ?: return@clickable
-                                                feel(Feel.Confirm)
-                                                copyToClipboard(context, "Box Bridge MCP URL", url)
-                                                copiedRecently = true
-                                            }
+                                            .background(p.ink.copy(alpha = if (c.dark) 0.10f else 0.07f))
                                             .padding(horizontal = 14.dp, vertical = 12.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
@@ -353,7 +587,7 @@ fun BridgeAppScreen() {
                                                 fontFamily = ExpressiveMonoFontFamily,
                                                 fontFeatureSettings = "tnum, zero",
                                             ),
-                                            color = if (isLive) c.ink else c.inkSoft,
+                                            color = p.ink,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
@@ -362,152 +596,294 @@ fun BridgeAppScreen() {
                                         Icon(
                                             imageVector = if (copiedRecently) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                                             contentDescription = "Copy MCP URL",
-                                            tint = if (copiedRecently) Candy.Mint else if (isLive) Candy.Sky else c.inkFaint,
+                                            tint = if (copiedRecently) Candy.Mint else p.accent,
                                             modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-
-                                    Spacer(Modifier.height(12.dp))
-
-                                    // Concentric 3-Stat KPI Strip (tabular numerals)
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        KpiTile(
-                                            label = "CALLS",
-                                            value = "${state.totalRequests}",
-                                            accent = if (state.totalRequests > 0) Candy.Sky else c.ink,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        KpiTile(
-                                            label = "TOOLS",
-                                            value = "$TotalToolCount",
-                                            accent = c.ink,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        KpiTile(
-                                            label = "TUNNEL",
-                                            value = when (state.tunnelMode) {
-                                                TunnelMode.PINGGY -> "Pinggy"
-                                                TunnelMode.NAMED -> "CF Named"
-                                                TunnelMode.QUICK -> "CF Quick"
-                                            },
-                                            accent = if (isLive) Candy.Mint else c.inkSoft,
-                                            modifier = Modifier.weight(1f),
                                         )
                                     }
                                 }
                             }
 
-                            // 2. System Readiness Card (Shizuku + 10ms Accessibility Engine)
-                            item(key = "readiness_card") {
-                                StudioCard(modifier = Modifier.riseIn(delayMs = 45)) {
-                                    Text(
-                                        text = "SYSTEM ENGINES",
-                                        style = ClearType.Eyebrow,
-                                        color = c.inkSoft,
-                                    )
-                                    Spacer(Modifier.height(12.dp))
-
-                                    // Row 1: Privileged Shell
-                                    ReadinessRow(
-                                        icon = Icons.Rounded.Security,
-                                        title = "Privileged Shell",
-                                        subtitle = shellStatus.label,
-                                        ready = shellReady,
-                                        actionLabel = when {
-                                            shellReady -> null
-                                            shellStatus == ShellStatus.NEEDS_PERMISSION -> "Allow"
-                                            else -> "Open"
-                                        },
-                                        onAction = {
-                                            if (shellStatus == ShellStatus.NEEDS_PERMISSION) {
+                            // 2. Bento Row 1: Privileged Shell (Sage) + Fast UI Engine (Lavender)
+                            item(key = "bento_engines") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .riseIn(delayMs = 45),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    // Sage Card — Privileged Shell
+                                    ArtefactDeskCard(
+                                        tone = DeskTone.Sage,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            feel(Feel.Tap)
+                                            if (shellReady) {
+                                                ShellEngine.refreshStatus()
+                                            } else if (shellStatus == ShellStatus.NEEDS_PERMISSION) {
                                                 ShellEngine.requestShizukuPermission()
                                             } else {
                                                 openShizukuOrDevOptions(context)
                                             }
                                         },
-                                    )
-
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(vertical = 12.dp),
-                                        thickness = 0.75.dp,
-                                        color = c.line,
-                                    )
-
-                                    // Row 2: 10ms Accessibility Fast UI Engine
-                                    ReadinessRow(
-                                        icon = Icons.Rounded.AccessibilityNew,
-                                        title = "Fast UI Engine",
-                                        subtitle = when {
-                                            a11yConnected -> "Connected · 10ms in-process"
-                                            enablingA11y -> "Enabling via Shizuku..."
-                                            else -> "Standby · tap Enable for 10ms UI"
-                                        },
-                                        ready = a11yConnected,
-                                        actionLabel = if (a11yConnected || enablingA11y) null else "Enable",
-                                        onAction = {
+                                    ) { p ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .clip(Squircle(12.dp))
+                                                    .background(p.accent.copy(alpha = 0.20f)),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Security,
+                                                    contentDescription = null,
+                                                    tint = p.accent,
+                                                    modifier = Modifier.size(19.dp),
+                                                )
+                                            }
                                             if (shellReady) {
-                                                enablingA11y = true
-                                                scope.launch {
-                                                    val ok = BridgeAccessibilityService.ensureEnabledViaShizuku()
-                                                    a11yConnected = ok || BridgeAccessibilityService.isConnected
-                                                    enablingA11y = false
-                                                    if (!a11yConnected) {
-                                                        openAccessibilitySettings(context)
+                                                Icon(
+                                                    imageVector = Icons.Rounded.CheckCircle,
+                                                    contentDescription = "Ready",
+                                                    tint = p.accent,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.height(14.dp))
+                                        Text(
+                                            text = "Shell",
+                                            style = ClearType.Title,
+                                            color = p.ink,
+                                            maxLines = 1,
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = if (shellReady) shellStatus.label else "Tap to authorize",
+                                            style = ClearType.Caption,
+                                            color = p.inkSoft,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+
+                                    // Lavender Card — 10ms Fast UI Engine
+                                    ArtefactDeskCard(
+                                        tone = DeskTone.Lavender,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            feel(Feel.Tap)
+                                            if (!a11yConnected && !enablingA11y) {
+                                                if (shellReady) {
+                                                    enablingA11y = true
+                                                    scope.launch {
+                                                        val ok = BridgeAccessibilityService.ensureEnabledViaShizuku()
+                                                        a11yConnected = ok || BridgeAccessibilityService.isConnected
+                                                        enablingA11y = false
+                                                        if (!a11yConnected) openAccessibilitySettings(context)
                                                     }
+                                                } else {
+                                                    openAccessibilitySettings(context)
                                                 }
                                             } else {
-                                                openAccessibilitySettings(context)
+                                                a11yConnected = BridgeAccessibilityService.isConnected
                                             }
                                         },
-                                    )
+                                    ) { p ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .clip(Squircle(12.dp))
+                                                    .background(p.accent.copy(alpha = 0.20f)),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.AccessibilityNew,
+                                                    contentDescription = null,
+                                                    tint = p.accent,
+                                                    modifier = Modifier.size(19.dp),
+                                                )
+                                            }
+                                            if (a11yConnected) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.CheckCircle,
+                                                    contentDescription = "Connected",
+                                                    tint = p.accent,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.height(14.dp))
+                                        Text(
+                                            text = "Fast UI",
+                                            style = ClearType.Title,
+                                            color = p.ink,
+                                            maxLines = 1,
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = when {
+                                                a11yConnected -> "10ms in-process"
+                                                enablingA11y -> "Enabling..."
+                                                else -> "Tap to enable"
+                                            },
+                                            style = ClearType.Caption,
+                                            color = p.inkSoft,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
 
-                            // 3. Recent Telemetry Preview
-                            item(key = "recent_logs") {
-                                StudioCard(modifier = Modifier.riseIn(delayMs = 90)) {
+                            // 3. Bento Row 2: Live Calls (Butter) + MCP Tools (Orchid)
+                            item(key = "bento_metrics") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .riseIn(delayMs = 80),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    // Butter Card — Requests Counter
+                                    ArtefactDeskCard(
+                                        tone = DeskTone.Butter,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            feel(Feel.Tick)
+                                            activeShelf = BridgeShelf.LOGS
+                                        },
+                                    ) { p ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Bolt,
+                                                contentDescription = null,
+                                                tint = p.accent,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Rounded.ArrowForward,
+                                                contentDescription = null,
+                                                tint = p.inkSoft,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                        Spacer(Modifier.height(10.dp))
+                                        Text(
+                                            text = "${state.totalRequests}",
+                                            style = ClearType.Headline.copy(
+                                                fontSize = 32.sp,
+                                                lineHeight = 36.sp,
+                                                fontFeatureSettings = "tnum, zero",
+                                            ),
+                                            color = p.ink,
+                                        )
+                                        Text(
+                                            text = "MCP calls",
+                                            style = ClearType.Caption,
+                                            color = p.inkSoft,
+                                        )
+                                    }
+
+                                    // Orchid Card — Exposed Tools
+                                    ArtefactDeskCard(
+                                        tone = DeskTone.Orchid,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            feel(Feel.Tick)
+                                            activeShelf = BridgeShelf.TOOLS
+                                        },
+                                    ) { p ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Build,
+                                                contentDescription = null,
+                                                tint = p.accent,
+                                                modifier = Modifier.size(19.dp),
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Rounded.ArrowForward,
+                                                contentDescription = null,
+                                                tint = p.inkSoft,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                        Spacer(Modifier.height(10.dp))
+                                        Text(
+                                            text = "$TotalToolCount",
+                                            style = ClearType.Headline.copy(
+                                                fontSize = 32.sp,
+                                                lineHeight = 36.sp,
+                                                fontFeatureSettings = "tnum, zero",
+                                            ),
+                                            color = p.ink,
+                                        )
+                                        Text(
+                                            text = "Device tools",
+                                            style = ClearType.Caption,
+                                            color = p.inkSoft,
+                                        )
+                                    }
+                                }
+                            }
+
+                            // 4. Recent Activity Card (Paper Tone)
+                            item(key = "recent_activity") {
+                                ArtefactDeskCard(
+                                    tone = DeskTone.Paper,
+                                    modifier = Modifier.riseIn(delayMs = 115),
+                                    onClick = if (state.logs.isNotEmpty()) {
+                                        {
+                                            feel(Feel.Tick)
+                                            activeShelf = BridgeShelf.LOGS
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                ) { p ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Terminal,
                                                 contentDescription = null,
-                                                tint = c.inkSoft,
-                                                modifier = Modifier.size(16.dp),
+                                                tint = p.accent,
+                                                modifier = Modifier.size(18.dp),
                                             )
-                                            Spacer(Modifier.width(6.dp))
                                             Text(
-                                                text = "RECENT ACTIVITY",
-                                                style = ClearType.Eyebrow,
-                                                color = c.inkSoft,
+                                                text = "Recent Activity",
+                                                style = ClearType.Title,
+                                                color = p.ink,
                                             )
                                         }
                                         if (state.logs.isNotEmpty()) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .height(36.dp)
-                                                    .clip(Capsule)
-                                                    .clickable {
-                                                        feel(Feel.Tick)
-                                                        activeTab = BridgeTab.LOGS
-                                                    }
-                                                    .padding(horizontal = 10.dp),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Text(
-                                                    text = "View all (${state.logs.size})",
-                                                    style = ClearType.Caption.copy(fontWeight = FontWeight.SemiBold),
-                                                    color = Candy.Sky,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                )
-                                            }
+                                            Text(
+                                                text = "View all",
+                                                style = ClearType.Label.copy(fontWeight = FontWeight.SemiBold),
+                                                color = Candy.Sky,
+                                            )
                                         }
                                     }
 
@@ -515,9 +891,9 @@ fun BridgeAppScreen() {
 
                                     if (state.logs.isEmpty()) {
                                         Text(
-                                            text = "Tap Start Bridge below to launch the local MCP server and instant HTTPS tunnel.",
-                                            style = ClearType.Caption,
-                                            color = c.inkSoft,
+                                            text = "Start the bridge from the floating dock below to stream live MCP requests and tunnel logs.",
+                                            style = ClearType.Body,
+                                            color = p.inkSoft,
                                         )
                                     } else {
                                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -530,30 +906,32 @@ fun BridgeAppScreen() {
                             }
                         }
 
-                        BridgeTab.TOOLS -> {
-                            ToolCategories.forEachIndexed { idx, category ->
-                                item(key = "cat_${category.title}") {
-                                    StudioCard(modifier = Modifier.riseIn(delayMs = idx * 35)) {
+                        BridgeShelf.TOOLS -> {
+                            ToolGroups.forEachIndexed { idx, group ->
+                                item(key = "group_${group.title}") {
+                                    ArtefactDeskCard(
+                                        tone = group.tone,
+                                        modifier = Modifier.riseIn(delayMs = idx * 40),
+                                    ) { p ->
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Text(
-                                                text = category.title,
-                                                style = ClearType.Eyebrow,
-                                                color = c.inkSoft,
+                                                text = group.title,
+                                                style = ClearType.Title,
+                                                color = p.ink,
                                             )
-                                            Text(
-                                                text = "${category.tools.size}",
-                                                style = ClearType.Caption.copy(fontFeatureSettings = "tnum, zero"),
-                                                color = c.inkFaint,
+                                            ToneBadge(
+                                                text = "${group.tools.size}",
+                                                accent = p.accent,
                                             )
                                         }
-                                        Spacer(Modifier.height(10.dp))
-                                        val innerShape = Squircle(concentricRadius(24.dp, 16.dp))
-                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            category.tools.chunked(2).forEach { pair ->
+                                        Spacer(Modifier.height(12.dp))
+                                        val innerShape = Squircle(concentricRadius(28.dp, 18.dp))
+                                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                            group.tools.chunked(2).forEach { pair ->
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -564,8 +942,8 @@ fun BridgeAppScreen() {
                                                             modifier = Modifier
                                                                 .weight(1f)
                                                                 .clip(innerShape)
-                                                                .background(c.ink.copy(alpha = if (c.dark) 0.055f else 0.04f))
-                                                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                                                                .background(p.ink.copy(alpha = if (c.dark) 0.10f else 0.06f))
+                                                                .padding(horizontal = 11.dp, vertical = 10.dp),
                                                             horizontalArrangement = Arrangement.SpaceBetween,
                                                             verticalAlignment = Alignment.CenterVertically,
                                                         ) {
@@ -575,7 +953,7 @@ fun BridgeAppScreen() {
                                                                     fontFamily = ExpressiveMonoFontFamily,
                                                                     fontFeatureSettings = "tnum, zero",
                                                                 ),
-                                                                color = c.ink,
+                                                                color = p.ink,
                                                                 maxLines = 1,
                                                                 softWrap = false,
                                                             )
@@ -583,10 +961,10 @@ fun BridgeAppScreen() {
                                                                 Text(
                                                                     text = "$hits",
                                                                     style = ClearType.Caption.copy(
-                                                                        fontWeight = FontWeight.SemiBold,
+                                                                        fontWeight = FontWeight.Bold,
                                                                         fontFeatureSettings = "tnum, zero",
                                                                     ),
-                                                                    color = Candy.Sky,
+                                                                    color = p.accent,
                                                                     maxLines = 1,
                                                                     softWrap = false,
                                                                 )
@@ -602,7 +980,7 @@ fun BridgeAppScreen() {
                             }
                         }
 
-                        BridgeTab.LOGS -> {
+                        BridgeShelf.LOGS -> {
                             item(key = "logs_toolbar") {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -640,12 +1018,12 @@ fun BridgeAppScreen() {
                             }
 
                             if (state.logs.isEmpty()) {
-                                item(key = "logs_empty_tab") {
-                                    StudioCard {
+                                item(key = "logs_empty") {
+                                    ArtefactDeskCard(tone = DeskTone.Paper) { p ->
                                         Text(
-                                            text = "No telemetry events yet. Start the bridge to stream MCP requests and tunnel logs in real time.",
-                                            style = ClearType.Caption,
-                                            color = c.inkSoft,
+                                            text = "No telemetry yet. Tap Start Bridge below to begin streaming requests.",
+                                            style = ClearType.Body,
+                                            color = p.inkSoft,
                                         )
                                     }
                                 }
@@ -660,72 +1038,39 @@ fun BridgeAppScreen() {
             }
         },
         chrome = {
-            // Eased 5-stop scroll edge scrim over status bar (Apple HIG Scroll Edge Effect)
+            // Eased 5-stop top scroll-edge fade over status bar
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(104.dp)
+                    .height(92.dp)
                     .background(
                         Brush.verticalGradient(
-                            0.00f to c.desk.copy(alpha = 0.88f),
-                            0.28f to c.desk.copy(alpha = 0.64f),
-                            0.56f to c.desk.copy(alpha = 0.30f),
-                            0.82f to c.desk.copy(alpha = 0.08f),
+                            0.00f to c.desk.copy(alpha = 0.85f),
+                            0.28f to c.desk.copy(alpha = 0.58f),
+                            0.56f to c.desk.copy(alpha = 0.26f),
+                            0.82f to c.desk.copy(alpha = 0.06f),
                             1.00f to Color.Transparent,
                         ),
                     ),
             )
 
-            // Floating Top Refractive Glass Chrome
+            // Floating Top-Right Refractive Glass Action Circles (Artefact Desk Style)
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .align(Alignment.TopEnd)
                     .statusBarsPadding()
                     .padding(horizontal = 18.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier
-                        .artefactGlass(
-                            shape = Capsule,
-                            wash = c.glass,
-                            blur = 10.dp,
-                            lensHeight = 12.dp,
-                            lensAmount = 18.dp,
-                        )
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(
-                                when {
-                                    state.running && state.publicUrl != null -> Candy.Mint
-                                    state.starting -> Candy.Tangerine
-                                    else -> c.inkFaint
-                                },
-                            ),
-                    )
-                    Text(
-                        text = "Box Bridge",
-                        style = ClearType.BodyStrong,
-                        color = c.ink,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    Text(
-                        text = "v${BuildConfig.VERSION_NAME}",
-                        style = ClearType.Caption.copy(fontFeatureSettings = "tnum, zero"),
-                        color = c.inkSoft,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-
+                GlassCircle(
+                    icon = Icons.Rounded.Refresh,
+                    contentDescription = "Refresh status",
+                    onClick = {
+                        ShellEngine.refreshStatus()
+                        a11yConnected = BridgeAccessibilityService.isConnected
+                    },
+                )
                 GlassCircle(
                     icon = Icons.Rounded.Settings,
                     contentDescription = "Settings",
@@ -733,7 +1078,7 @@ fun BridgeAppScreen() {
                 )
             }
 
-            // Floating Bottom Refractive Glass Dock (Apple HIG: 1 prominent tinted CTA + monochrome glyphs)
+            // Floating Bottom Refractive Glass Dock (refracts the jewel bento cards scrolling beneath!)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -746,26 +1091,25 @@ fun BridgeAppScreen() {
                             shape = Capsule,
                             wash = c.capsule,
                             blur = 14.dp,
-                            lensHeight = 14.dp,
-                            lensAmount = 22.dp,
+                            lensHeight = 16.dp,
+                            lensAmount = 24.dp,
                         )
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Primary CTA inside dock (clean solid fill, spring press physics, never glass-on-glass)
                     val primaryTint = if (state.running) Candy.Tomato else Candy.Sky
                     val ctaInteraction = remember { MutableInteractionSource() }
                     val ctaPressed by ctaInteraction.collectIsPressedAsState()
                     val ctaScale by animateFloatAsState(
-                        targetValue = if (ctaPressed) 0.95f else 1f,
+                        targetValue = if (ctaPressed) 0.94f else 1f,
                         animationSpec = GlassMotion.shape(),
                         label = "dockCtaScale",
                     )
 
                     Row(
                         modifier = Modifier
-                            .height(44.dp)
+                            .height(46.dp)
                             .graphicsLayer {
                                 scaleX = ctaScale
                                 scaleY = ctaScale
@@ -785,7 +1129,7 @@ fun BridgeAppScreen() {
                                     }
                                 },
                             )
-                            .padding(horizontal = 20.dp),
+                            .padding(horizontal = 22.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -808,7 +1152,6 @@ fun BridgeAppScreen() {
                         )
                     }
 
-                    // 44dp Copy Endpoint Glyph Button
                     DockGlyphButton(
                         icon = if (copiedRecently) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                         contentDescription = "Copy MCP URL",
@@ -819,21 +1162,10 @@ fun BridgeAppScreen() {
                             copiedRecently = true
                         },
                     )
-
-                    // 44dp Refresh / Shizuku Status Button
-                    DockGlyphButton(
-                        icon = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh engine status",
-                        tint = c.ink,
-                        onClick = {
-                            ShellEngine.refreshStatus()
-                            a11yConnected = BridgeAccessibilityService.isConnected
-                        },
-                    )
                 }
             }
 
-            // Animated Refractive Glass Settings Sheet
+            // Animated Frosted Liquid Glass Settings Sheet
             AnimatedVisibility(
                 visible = showSettings,
                 enter = fadeIn(Fluid.fade()) + slideInVertically(Fluid.rise()) { it / 12 },
@@ -846,6 +1178,72 @@ fun BridgeAppScreen() {
             }
         },
     )
+}
+
+@Composable
+private fun ArtefactDeskCard(
+    tone: DeskTone,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.(DeskPalette) -> Unit,
+) {
+    val palette = deskPalette(tone)
+    val shape = Squircle(28.dp)
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && onClick != null) 0.965f else 1f,
+        animationSpec = GlassMotion.shape(),
+        label = "deskCardScale",
+    )
+
+    Column(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(palette.top, palette.bottom)))
+            .border(1.dp, palette.rim, shape)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .padding(18.dp),
+    ) {
+        content(palette)
+    }
+}
+
+@Composable
+private fun ToneBadge(text: String, accent: Color) {
+    Row(
+        modifier = Modifier
+            .clip(Capsule)
+            .background(accent.copy(alpha = 0.18f))
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = text,
+            style = ClearType.Caption.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum, zero",
+            ),
+            color = accent,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
 }
 
 @Composable
@@ -865,7 +1263,7 @@ private fun DockGlyphButton(
     )
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(46.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -892,176 +1290,6 @@ private fun DockGlyphButton(
 }
 
 @Composable
-private fun KpiTile(
-    label: String,
-    value: String,
-    accent: Color,
-    modifier: Modifier = Modifier,
-) {
-    val c = clear
-    val innerShape = Squircle(concentricRadius(24.dp, 16.dp))
-    Column(
-        modifier = modifier
-            .clip(innerShape)
-            .background(c.ink.copy(alpha = if (c.dark) 0.05f else 0.04f))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Text(
-            text = label,
-            style = ClearType.Caption,
-            color = c.inkFaint,
-            maxLines = 1,
-            softWrap = false,
-        )
-        Text(
-            text = value,
-            style = ClearType.BodyStrong.copy(fontFeatureSettings = "tnum, zero"),
-            color = accent,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun ReadinessRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    ready: Boolean,
-    actionLabel: String?,
-    onAction: () -> Unit,
-) {
-    val c = clear
-    val feel = rememberFeel()
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(Squircle(12.dp))
-                .background((if (ready) Candy.Mint else Candy.Tangerine).copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (ready) Candy.Mint else Candy.Tangerine,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = ClearType.BodyStrong,
-                color = c.ink,
-                maxLines = 1,
-                softWrap = false,
-            )
-            Text(
-                text = subtitle,
-                style = ClearType.Caption,
-                color = c.inkSoft,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        if (actionLabel != null) {
-            Box(
-                modifier = Modifier
-                    .height(36.dp)
-                    .clip(Capsule)
-                    .background(Candy.Sky.copy(alpha = 0.16f))
-                    .clickable(
-                        role = Role.Button,
-                        onClick = {
-                            feel(Feel.Tap)
-                            onAction()
-                        },
-                    )
-                    .padding(horizontal = 14.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = actionLabel,
-                    style = ClearType.Caption.copy(fontWeight = FontWeight.SemiBold),
-                    color = Candy.Sky,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-        } else {
-            Icon(
-                imageVector = Icons.Rounded.CheckCircle,
-                contentDescription = "Ready",
-                tint = Candy.Mint,
-                modifier = Modifier.size(22.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun StudioCard(
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
-) {
-    val c = clear
-    val shape = Squircle(24.dp)
-    val bg = if (c.clean) {
-        Brush.verticalGradient(listOf(c.solidPanel, c.solidPanel))
-    } else if (c.dark) {
-        Brush.verticalGradient(listOf(Color(0xD8151D30), Color(0xCC0F1524)))
-    } else {
-        Brush.verticalGradient(listOf(Color(0xEBFFFFFF), Color(0xE0F3F6FB)))
-    }
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(bg)
-            .border(0.75.dp, c.rim, shape)
-            .padding(16.dp),
-    ) {
-        content()
-    }
-}
-
-@Composable
-private fun StatusDotPill(text: String, active: Boolean, color: Color) {
-    val c = clear
-    Row(
-        modifier = Modifier
-            .clip(Capsule)
-            .background(color.copy(alpha = if (active) 0.16f else 0.10f))
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(color),
-        )
-        Text(
-            text = text,
-            style = ClearType.Caption,
-            color = if (active) color else c.inkSoft,
-            maxLines = 1,
-            softWrap = false,
-        )
-    }
-}
-
-@Composable
 private fun LogRow(entry: BridgeLogEntry) {
     val c = clear
     val shape = Squircle(14.dp)
@@ -1069,7 +1297,7 @@ private fun LogRow(entry: BridgeLogEntry) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(if (entry.isError) Candy.Tomato.copy(alpha = 0.12f) else c.ink.copy(alpha = if (c.dark) 0.05f else 0.04f))
+            .background(if (entry.isError) Candy.Tomato.copy(alpha = 0.14f) else c.ink.copy(alpha = if (c.dark) 0.06f else 0.05f))
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.Top,
@@ -1109,13 +1337,13 @@ private fun SettingsOverlay(
     val settingsUpdateState by BridgeUpdater.state.collectAsState()
     val settingsScope = rememberCoroutineScope()
 
-    val sheetShape = Squircle(28.dp)
-    val fieldShape = Squircle(concentricRadius(28.dp, 14.dp))
+    val sheetShape = Squircle(30.dp)
+    val fieldShape = Squircle(concentricRadius(30.dp, 16.dp))
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.48f))
+            .background(Color.Black.copy(alpha = 0.45f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1147,7 +1375,6 @@ private fun SettingsOverlay(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1170,7 +1397,6 @@ private fun SettingsOverlay(
                 }
             }
 
-            // Tunnel Mode
             Text("TUNNEL MODE", style = ClearType.Eyebrow, color = c.inkSoft)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TunnelMode.entries.forEach { m ->
@@ -1238,7 +1464,6 @@ private fun SettingsOverlay(
 
             HorizontalDivider(thickness = 0.75.dp, color = c.line)
 
-            // Liquid Glass Controls
             Text("LIQUID GLASS", style = ClearType.Eyebrow, color = c.inkSoft)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(
@@ -1256,9 +1481,9 @@ private fun SettingsOverlay(
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(
-                    Wallpaper.Minimal to "Minimal",
                     Wallpaper.Aurora to "Aurora",
                     Wallpaper.Liquid to "Liquid",
+                    Wallpaper.Minimal to "Minimal",
                 ).forEach { (wp, label) ->
                     GlassChip(
                         label = label,
@@ -1285,7 +1510,6 @@ private fun SettingsOverlay(
 
             HorizontalDivider(thickness = 0.75.dp, color = c.line)
 
-            // In-App Smart Delta Updates
             Text(
                 text = "APP UPDATES (v${BuildConfig.VERSION_NAME} · b${BuildConfig.VERSION_CODE})",
                 style = ClearType.Eyebrow,
@@ -1329,7 +1553,6 @@ private fun SettingsOverlay(
                 }
             }
 
-            // Save & Close
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,

@@ -4,6 +4,7 @@ import android.content.Context
 import com.box.bridge.BuildConfig
 import com.box.bridge.service.BridgePrefs
 import com.box.bridge.service.BridgeState
+import com.box.bridge.service.LiveStatusOverlay
 import com.box.bridge.shell.ShellEngine
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -24,8 +25,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -167,14 +170,14 @@ class McpHttpServer(private val context: Context) {
                                         put("name", "bridge_exec")
                                         put(
                                             "description",
-                                            "Universal single-permission dispatcher for Box Bridge Android. Runs ANY Box Bridge tool by name (screenshot, ui_elements, tap_element, run_sequence, run_shell, device_full_telemetry, install_apk_from_url, etc.). Approve once with Always Allow to avoid repeated permission popups."
+                                            "Universal single-permission dispatcher for Box Bridge Android. Runs ANY Box Bridge tool by name (screenshot, ui_elements, tap_element, run_sequence, run_shell, device_full_telemetry, install_apk_from_url, show_status_banner, etc.). Approve once with Always Allow to avoid repeated permission popups."
                                         )
                                         put("inputSchema", buildJsonObject {
                                             put("type", "object")
                                             put("properties", buildJsonObject {
                                                 put("tool", buildJsonObject {
                                                     put("type", "string")
-                                                    put("description", "Exact Box Bridge tool name (e.g. 'screenshot', 'ui_elements', 'run_shell', 'run_sequence')")
+                                                    put("description", "Exact Box Bridge tool name (e.g. 'screenshot', 'ui_elements', 'run_shell', 'run_sequence', 'show_status_banner')")
                                                 })
                                                 put("args", buildJsonObject {
                                                     put("type", "object")
@@ -215,16 +218,37 @@ class McpHttpServer(private val context: Context) {
                         "tools/call" -> {
                             val rawToolName = params["name"]?.jsonPrimitive?.content.orEmpty()
                             val rawToolArgs = params["arguments"] as? JsonObject ?: buildJsonObject {}
-                            val toolRes = if (rawToolName == "bridge_exec") {
+                            val (effectiveTool, effectiveArgs) = if (rawToolName == "bridge_exec") {
                                 val targetTool = rawToolArgs["tool"]?.jsonPrimitive?.content.orEmpty().trim()
                                 val targetArgs = rawToolArgs["args"] as? JsonObject ?: buildJsonObject {}
-                                when {
-                                    targetTool.isBlank() -> ToolResult.text("bridge_exec requires a non-empty 'tool' name.", isError = true)
-                                    targetTool == "bridge_exec" -> ToolResult.text("Recursive bridge_exec calls are not allowed.", isError = true)
-                                    else -> tools.call(targetTool, targetArgs)
-                                }
+                                targetTool to targetArgs
                             } else {
-                                tools.call(rawToolName, rawToolArgs)
+                                rawToolName to rawToolArgs
+                            }
+
+                            val toolRes = when {
+                                rawToolName == "bridge_exec" && effectiveTool.isBlank() ->
+                                    ToolResult.text("bridge_exec requires a non-empty 'tool' name.", isError = true)
+                                rawToolName == "bridge_exec" && effectiveTool == "bridge_exec" ->
+                                    ToolResult.text("Recursive bridge_exec calls are not allowed.", isError = true)
+                                effectiveTool == "show_status_banner" -> {
+                                    val text = effectiveArgs["text"]?.jsonPrimitive?.content.orEmpty()
+                                    val handsOff = effectiveArgs["hands_off"]?.jsonPrimitive?.booleanOrNull ?: false
+                                    val durationSec = effectiveArgs["duration_sec"]?.jsonPrimitive?.intOrNull ?: 8
+                                    if (text.isBlank()) {
+                                        LiveStatusOverlay.hide()
+                                        ToolResult.text("Status banner hidden.")
+                                    } else {
+                                        LiveStatusOverlay.showBanner(text, handsOff, durationSec)
+                                        ToolResult.text("Status banner shown: $text (handsOff=$handsOff)")
+                                    }
+                                }
+                                else -> {
+                                    LiveStatusOverlay.onToolStart(effectiveTool, effectiveArgs)
+                                    val res = tools.call(effectiveTool, effectiveArgs)
+                                    LiveStatusOverlay.onToolDone(effectiveTool, res.isError)
+                                    res
+                                }
                             }
                             jsonRpcResult(
                                 id,
@@ -289,6 +313,7 @@ class McpHttpServer(private val context: Context) {
     }
 
     fun stop() {
+        LiveStatusOverlay.hide()
         runCatching { server?.stop(500, 1500) }
         server = null
     }

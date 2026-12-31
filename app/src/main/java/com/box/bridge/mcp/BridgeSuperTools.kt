@@ -83,10 +83,14 @@ object BridgeSuperTools {
 
     suspend fun execute(context: Context, name: String, args: JsonObject): ToolResult? = withContext(Dispatchers.IO) {
         when (name) {
-            "list_all_tools" -> ToolResult.text(
-                "Core (21) + Super Tools (${ALL_SUPER_TOOL_NAMES.size}) = ${21 + ALL_SUPER_TOOL_NAMES.size} tools:\n" +
-                    ALL_SUPER_TOOL_NAMES.joinToString(", "),
-            )
+            // ── Fast UI & Vision Extras ─────────────────────────────────────
+            "list_all_tools" -> {
+                val combined = ALL_SUPER_TOOL_NAMES + BridgePowerTools.ALL_POWER_TOOL_NAMES
+                ToolResult.text(
+                    "Core (21) + Super (${ALL_SUPER_TOOL_NAMES.size}) + Power (${BridgePowerTools.ALL_POWER_TOOL_NAMES.size}) = ${21 + combined.size} tools:\n" +
+                        combined.joinToString(", "),
+                )
+            }
             "scroll_up" -> a11yScroll("up")
             "scroll_down" -> a11yScroll("down")
             "scroll_left" -> a11yScroll("left")
@@ -126,6 +130,7 @@ object BridgeSuperTools {
                 else ToolResult.text(hits.joinToString("\n") { "[${it.cx},${it.cy}] text='${it.text}' desc='${it.desc}' id='${it.resId}'" })
             }
 
+            // ── Navigation & System Keys ────────────────────────────────────
             "press_home" -> globalOrKey(AccessibilityService.GLOBAL_ACTION_HOME, "KEYCODE_HOME")
             "press_back" -> globalOrKey(AccessibilityService.GLOBAL_ACTION_BACK, "KEYCODE_BACK")
             "press_recents" -> globalOrKey(AccessibilityService.GLOBAL_ACTION_RECENTS, "KEYCODE_APP_SWITCH")
@@ -137,6 +142,7 @@ object BridgeSuperTools {
             "dismiss_dialogs" -> globalOrKey(AccessibilityService.GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE, "cmd statusbar collapse")
             "take_a11y_screenshot" -> globalOrKey(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT, "input keyevent KEYCODE_SYSRQ")
 
+            // ── Screen, Display & Power ─────────────────────────────────────
             "screen_wake" -> sh("input keyevent KEYCODE_WAKEUP")
             "screen_sleep" -> sh("input keyevent KEYCODE_SLEEP")
             "is_screen_on" -> {
@@ -163,6 +169,7 @@ object BridgeSuperTools {
                 sh("settings put system font_scale $scale")
             }
 
+            // ── Audio, Media & Volume ───────────────────────────────────────
             "get_volumes" -> {
                 val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
                 val lines = listOf(
@@ -206,6 +213,7 @@ object BridgeSuperTools {
                 ToolResult.text("music_active=${am.isMusicActive}")
             }
 
+            // ── Connectivity & Network ──────────────────────────────────────
             "get_wifi_info" -> sh("cmd wifi status | head -n 25")
             "set_wifi" -> sh("svc wifi ${if (args.bool("enabled") != false) "enable" else "disable"}")
             "set_mobile_data" -> sh("svc data ${if (args.bool("enabled") != false) "enable" else "disable"}")
@@ -244,6 +252,7 @@ object BridgeSuperTools {
                 }.getOrElse { ToolResult.text("Probe failed: ${it.message}", isError = true) }
             }
 
+            // ── Apps & Permissions ──────────────────────────────────────────
             "list_installed_apps" -> {
                 val thirdParty = args.bool("third_party") != false
                 sh(if (thirdParty) "pm list packages -3 | sort" else "pm list packages | sort")
@@ -300,6 +309,7 @@ object BridgeSuperTools {
                 sh("pidof $pkg || echo 'not_running'")
             }
 
+            // ── Settings & Intents ──────────────────────────────────────────
             "open_settings" -> startNativeIntent(context, Intent(Settings.ACTION_SETTINGS))
             "open_wifi_settings" -> startNativeIntent(context, Intent(Settings.ACTION_WIFI_SETTINGS))
             "open_bluetooth_settings" -> startNativeIntent(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
@@ -333,6 +343,7 @@ object BridgeSuperTools {
                 startNativeIntent(context, Intent.createChooser(sendIntent, "Share"))
             }
 
+            // ── Files & Storage ─────────────────────────────────────────────
             "file_write" -> {
                 val path = args.str("path")
                 val content = args.str("content")
@@ -391,6 +402,7 @@ object BridgeSuperTools {
                 ToolResult.text("Internal Storage: %.2f GB free / %.2f GB total".format(freeGb, totalGb))
             }
 
+            // ── Notifications, Clipboard & Alerts ───────────────────────────
             "list_notifications" -> sh("dumpsys notification --noredact | grep -E 'pkg=|android.title=|android.text=' | head -n 60")
             "clear_notifications" -> sh("service call notification 1")
             "get_clipboard" -> withContext(Dispatchers.Main) {
@@ -442,6 +454,7 @@ object BridgeSuperTools {
                 ToolResult.text("Vibrated ${ms}ms")
             }
 
+            // ── Diagnostics & System Props ──────────────────────────────────
             "get_battery_stats" -> sh("dumpsys battery")
             "get_thermal_status" -> sh("dumpsys thermalservice | head -n 45")
             "get_memory_info" -> sh("cat /proc/meminfo | head -n 12")
@@ -455,7 +468,7 @@ object BridgeSuperTools {
             "get_gpu_info" -> sh("dumpsys SurfaceFlinger | grep -E 'GLES:|Vulkan|refresh-rate' | head -n 12")
             "get_window_stack" -> sh("dumpsys window windows | grep -E 'Window #|mCurrentFocus|mFocusedApp' | head -n 25")
 
-            else -> null
+            else -> BridgePowerTools.execute(context, name, args)
         }
     }
 

@@ -416,7 +416,7 @@ class BridgeTools(private val context: Context) {
                 text = args.str("text"),
                 mode = args.str("mode").ifBlank { "appear" },
                 timeoutMs = (args.int("timeout_ms") ?: 20_000).coerceIn(1_000, 60_000),
-                pollMs = (args.int("poll_ms") ?: if (BridgeAccessibilityService.isConnected) 150 else 800).coerceIn(80, 5_000),
+                pollMs = (args.int("poll_ms") ?: if (BridgeAccessibilityService.isConnected) 150 else 800).coerceIn(25, 5_000),
             )
             "run_sequence" -> runSequence(args)
             "bridge_doctor" -> bridgeDoctor()
@@ -950,7 +950,7 @@ class BridgeTools(private val context: Context) {
             ?: return@withContext ToolResult.text("'steps' array is required", isError = true)
         val logs = mutableListOf<String>()
         var hadError = false
-        val defaultPoll = if (BridgeAccessibilityService.isConnected) 150 else 800
+        val defaultPoll = if (BridgeAccessibilityService.isConnected) 25 else 500
 
         for ((i, el) in steps.withIndex()) {
             val step = runCatching { el.jsonObject }.getOrNull()
@@ -962,10 +962,18 @@ class BridgeTools(private val context: Context) {
             val action = step.str("action").lowercase()
             val stepRes: ToolResult = when (action) {
                 "wake" -> runShell("input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard && cmd statusbar collapse", 8)
-                "launch_app" -> launchApp(step.str("package_name").ifBlank { "com.box.gallery" }, step.str("activity"))
+                "launch_app" -> launchApp(step.str("package_name").ifBlank { step.str("package").ifBlank { "com.box.gallery" } }, step.str("activity"))
+                "ensure_app" -> {
+                    val pkg = step.str("package_name").ifBlank { step.str("package").ifBlank { "com.box.gallery" } }
+                    runShell("cmd statusbar collapse", 4)
+                    val curPkg = BridgeAccessibilityService.instance?.rootInActiveWindow?.packageName?.toString().orEmpty()
+                    if (curPkg == pkg) ToolResult.text("already in $pkg") else launchApp(pkg, step.str("activity"))
+                }
                 "tap", "long_press", "swipe", "text", "keyevent", "back", "home", "recents" -> inputAction(step)
-                "tap_text" -> tapElement(
-                    query = step.str("text").ifBlank { step.str("query") },
+                "tap_text" -> waitAndTap(
+                    text = step.str("text").ifBlank { step.str("query") },
+                    timeoutMs = (step.int("timeout_ms") ?: 1_200).coerceIn(100, 15_000),
+                    pollMs = defaultPoll,
                     index = step.int("index") ?: 0,
                     longPress = step.bool("long_press") ?: false,
                 )
@@ -977,7 +985,7 @@ class BridgeTools(private val context: Context) {
                 "wait_and_tap" -> waitAndTap(
                     text = step.str("text").ifBlank { step.str("query") },
                     timeoutMs = (step.int("timeout_ms") ?: 15_000).coerceIn(500, 60_000),
-                    pollMs = (step.int("poll_ms") ?: defaultPoll).coerceIn(80, 5_000),
+                    pollMs = (step.int("poll_ms") ?: defaultPoll).coerceIn(25, 5_000),
                     index = step.int("index") ?: 0,
                     longPress = step.bool("long_press") ?: false,
                 )
@@ -995,13 +1003,13 @@ class BridgeTools(private val context: Context) {
                     text = step.str("text"),
                     mode = "appear",
                     timeoutMs = (step.int("timeout_ms") ?: 15_000).coerceIn(500, 60_000),
-                    pollMs = (step.int("poll_ms") ?: defaultPoll).coerceIn(80, 5_000),
+                    pollMs = (step.int("poll_ms") ?: defaultPoll).coerceIn(25, 5_000),
                 )
                 "wait_until_gone" -> waitForUi(
                     text = step.str("text"),
                     mode = "disappear",
                     timeoutMs = (step.int("timeout_ms") ?: 30_000).coerceIn(500, 60_000),
-                    pollMs = (step.int("poll_ms") ?: defaultPoll).coerceIn(80, 5_000),
+                    pollMs = (step.int("poll_ms") ?: defaultPoll).coerceIn(25, 5_000),
                 )
                 "shell" -> runShell(step.str("command"), step.int("timeout_seconds") ?: 25)
                 else -> ToolResult.text("Unsupported sequence action: $action", isError = true)
@@ -1019,7 +1027,7 @@ class BridgeTools(private val context: Context) {
         report.appendLine("=== SEQUENCE (${logs.size}/${steps.size} steps) ===")
         logs.forEach { report.appendLine(it) }
 
-        if (args.bool("include_ui") == true) {
+        if (args.bool("include_ui") ?: true) {
             val (nodes, err) = dumpAndParseUi()
             val (w, h) = getScreenSize()
             report.appendLine()

@@ -28,13 +28,11 @@ import java.util.concurrent.TimeUnit
 /**
  * Skydive Fold 3.0 + DroidRun + Skyphone inspired Dual-Engine Gemini Autonomous Brain.
  *
- * When Live Talk Mode hears a natural-language goal that isn't a 1ms local reflex:
- * - Path A (Direct Gemini API Key set in Bridge Settings): Runs an on-device
- *   Observe -> Plan -> Act -> Verify loop using Gemini 2.5 Flash directly over the
- *   live Accessibility UI tree without ever leaving the current app!
- * - Path B (Zero API Key — Automatic Gemini App Handoff): Launches the user's Gemini
- *   app automatically, injects the spoken command so Gemini executes it via Box Bridge
- *   MCP with full access, and taps Send — zero manual switching or retyping.
+ * v2.6.1:
+ * - Anti-loop guards on Auto-Gemini handoff:
+ *   1) Never re-sends when already inside the Gemini app.
+ *   2) 12-second cooldown between Gemini app handoffs.
+ *   3) Ignores short 1-2 word accidental noise & TTS echo.
  */
 object GeminiAutonomousAgent {
 
@@ -49,6 +47,13 @@ object GeminiAutonomousAgent {
     private var tts: TextToSpeech? = null
     @Volatile
     private var ttsReady: Boolean = false
+    @Volatile
+    private var lastHandoffMs: Long = 0L
+
+    private val explicitAskPrefixes = setOf(
+        "ask", "gemini", "hey", "what", "who", "when", "where", "why", "how",
+        "explain", "write", "draft", "find", "search", "summarize", "check", "plan",
+    )
 
     fun speakIfEnabled(context: Context, text: String) {
         if (!BridgePrefs.isVoiceReplies(context)) return
@@ -78,14 +83,27 @@ object GeminiAutonomousAgent {
         myEpoch: Long,
         onStatus: (String) -> Unit = {},
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val cleanGoal = goal.trim()
+        val words = cleanGoal.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val firstWord = words.firstOrNull()?.lowercase(Locale.US).orEmpty()
+
+        // Ignore 1-2 word accidental chatter or TTS echo ("sent to gemini", "hello", "okay")
+        val low = cleanGoal.lowercase(Locale.US)
+        if (low.contains("sent to gemini") || low.contains("listening") || low.contains("box bridge")) {
+            return@withContext false to "Ignored echo"
+        }
+        if (words.size <= 2 && firstWord !in explicitAskPrefixes) {
+            return@withContext false to "Listening..."
+        }
+
         val apiKey = BridgePrefs.getGeminiApiKey(context)
         if (apiKey.isNotBlank()) {
-            return@withContext runDirectGeminiLoop(context, apiKey, goal, bridgeTools, myEpoch, onStatus)
+            return@withContext runDirectGeminiLoop(context, apiKey, cleanGoal, bridgeTools, myEpoch, onStatus)
         }
         if (BridgePrefs.isAutoGeminiHandoff(context)) {
-            return@withContext handoffToGeminiApp(context, goal, myEpoch, onStatus)
+            return@withContext handoffToGeminiApp(context, cleanGoal, myEpoch, onStatus)
         }
-        false to "Add Gemini key or enable Auto-Gemini"
+        false to "No local match"
     }
 
     private suspend fun runDirectGeminiLoop(
@@ -282,6 +300,17 @@ object GeminiAutonomousAgent {
     ): Pair<Boolean, String> {
         val a11y = BridgeAccessibilityService.instance
             ?: return false to "Accessibility not connected"
+
+        // Anti-loop guards: never re-send while already inside Gemini app or within 12s cooldown
+        if (a11y.currentPackage == "com.google.android.apps.bard") {
+            return false to "Already in Gemini"
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastHandoffMs < 12_000L) {
+            return false to "Cooling down..."
+        }
+        lastHandoffMs = now
+
         onStatus("Opening Gemini...")
 
         val geminiPkg = listOf(
@@ -330,9 +359,8 @@ object GeminiAutonomousAgent {
         if (sendBtn != null) {
             a11y.dispatchTap(sendBtn.cx, sendBtn.cy, label = "Send")
             BridgeState.log("AGENT", "Auto-sent voice command to Gemini app: \"$goal\"")
-            speakIfEnabled(context, "Sent to Gemini")
             return true to "Sent to Gemini"
         }
-        return true to "Opened Gemini with prompt"
+        return true to "Opened Gemini"
     }
 }

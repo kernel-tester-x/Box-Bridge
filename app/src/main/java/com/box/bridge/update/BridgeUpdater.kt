@@ -9,11 +9,14 @@ import com.box.bridge.BuildConfig
 import com.box.bridge.service.BridgeState
 import com.box.bridge.shell.ShellEngine
 import com.box.bridge.shell.ShellStatus
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -75,6 +78,7 @@ object BridgeUpdater {
         .followRedirects(true)
         .build()
 
+    private val updateScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(UpdateUiState())
     val state: StateFlow<UpdateUiState> = _state.asStateFlow()
 
@@ -152,7 +156,15 @@ object BridgeUpdater {
         }
     }
 
-    suspend fun downloadAndInstall(context: Context) = withContext(Dispatchers.IO) {
+    fun downloadAndInstall(context: Context) {
+        val appCtx = context.applicationContext
+        if (_state.value.available == null || _state.value.installing) return
+        updateScope.launch {
+            performDownloadAndInstall(appCtx)
+        }
+    }
+
+    private suspend fun performDownloadAndInstall(context: Context) = withContext(Dispatchers.IO) {
         val manifest = _state.value.available ?: return@withContext
         if (_state.value.installing) return@withContext
 
@@ -163,7 +175,6 @@ object BridgeUpdater {
             statusText = "Preparing update...",
         )
 
-        // Always use internal cacheDir/updates so FileProvider is guaranteed accessible on Android 12-16
         val updateDir = File(context.cacheDir, "updates").apply { mkdirs() }
         val targetApk = File(updateDir, "Box-Bridge-${manifest.versionCode}.apk")
         targetApk.delete()
@@ -235,10 +246,8 @@ object BridgeUpdater {
                         progress = 0.98f,
                         statusText = "Installing silently via Shizuku...",
                     )
-                    // Detach with setsid + closed stdio so Android stopping com.box.bridge does not kill pm install
                     val installCmd = "setsid sh -c 'sleep 1; pm install -r -g \"$staged\" > \"$logPath\" 2>&1 && rm -f \"$staged\" && am start -n ${context.packageName}/.MainActivity' </dev/null >/dev/null 2>&1 &"
                     ShellEngine.exec(installCmd, 8)
-                    // Wait to see if Android replaces and restarts this process; if still alive, fall back cleanly!
                     delay(4_500L)
                     val logOut = runCatching { ShellEngine.exec("cat '$logPath' 2>/dev/null", 5).stdout.trim() }.getOrDefault("")
                     BridgeState.log("WARN", "Silent Shizuku install did not restart app (${logOut.ifBlank { "no output" }}); opening System Installer")

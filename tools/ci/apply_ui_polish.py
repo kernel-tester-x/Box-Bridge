@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Applies Box Bridge v1.8.1 build-time patches (idempotent, pure stdlib):
-1. BridgeScreen.kt: Craft UI polish (Apple 8% light shadows, LiquidFillProgressBar, CometRingLoader, CopyCheckMorphIcon)
+"""Applies Box Bridge v1.9.0 build-time patches (idempotent, pure stdlib):
+1. BridgeScreen.kt: Craft UI polish (Apple 8% light shadows, LiquidFillProgressBar, CometRingLoader, CopyCheckMorphIcon) + 115-tool catalog across 10 cards
 2. BridgeTools.kt: MuseDive-speed Accessibility engine (event-driven wakeup, 3ms direct ACTION_CLICK,
-   5ms in-process text & scroll, 15ms native launchApp, zero-monkey resolve-activity fallback, retryable Shizuku a11y auto-enable, 1-trip include_ui)
+   5ms in-process text & scroll, 15ms native launchApp, zero-monkey resolve-activity fallback, retryable Shizuku a11y auto-enable, 1-trip include_ui) + BridgeSuperTools dispatch
 3. Launcher Icon: Decodes tools/ci/app_icon.webp.b64 into mipmap-xxxhdpi + adaptive mipmap-anydpi-v26 XML
 """
 import base64
@@ -11,7 +11,7 @@ from pathlib import Path
 repo_root = Path(__file__).resolve().parents[2]
 
 # ---------------------------------------------------------------------------
-# 1. BridgeScreen.kt Craft Polish Pass
+# 1. BridgeScreen.kt Craft Polish Pass + 115-Tool Catalog
 # ---------------------------------------------------------------------------
 ui_path = repo_root / "app/src/main/java/com/box/bridge/ui/BridgeScreen.kt"
 src = ui_path.read_text(encoding="utf-8")
@@ -118,11 +118,140 @@ new_card = """    val isLight = !clear.dark
 if old_card in src:
     src = src.replace(old_card, new_card, 1)
 
+old_groups = """private val ToolGroups = listOf(
+    ToolGroup(
+        title = "UI & Vision",
+        tone = DeskTone.Sky,
+        tools = listOf(
+            "screenshot",
+            "ui_elements",
+            "tap_element",
+            "wait_for_ui",
+            "run_sequence",
+            "ui_dump",
+            "input_action",
+        ),
+    ),
+    ToolGroup(
+        title = "Device & Telemetry",
+        tone = DeskTone.Lavender,
+        tools = listOf(
+            "bridge_doctor",
+            "device_full_telemetry",
+            "device_info",
+            "run_perf_trace",
+            "get_crashes",
+            "gguf_info",
+        ),
+    ),
+    ToolGroup(
+        title = "Apps, Files & Shell",
+        tone = DeskTone.Sage,
+        tools = listOf(
+            "install_apk_from_url",
+            "launch_app",
+            "force_stop_app",
+            "read_logcat",
+            "clear_logcat",
+            "file_list",
+            "file_read",
+            "run_shell",
+        ),
+    ),
+)"""
+new_groups = """private val ToolGroups = listOf(
+    ToolGroup(
+        title = "UI & Fast Vision",
+        tone = DeskTone.Sky,
+        tools = listOf(
+            "screenshot", "ui_elements", "tap_element", "wait_for_ui", "run_sequence", "ui_dump", "input_action",
+            "list_all_tools", "scroll_up", "scroll_down", "scroll_left", "scroll_right",
+            "type_text", "clear_text_field", "get_current_app", "find_text_on_screen",
+        ),
+    ),
+    ToolGroup(
+        title = "Navigation & Keys",
+        tone = DeskTone.Sage,
+        tools = listOf(
+            "press_home", "press_back", "press_recents", "press_enter", "press_tab",
+            "press_delete", "open_notifications", "open_quick_settings", "dismiss_dialogs", "take_a11y_screenshot",
+        ),
+    ),
+    ToolGroup(
+        title = "Screen & Display",
+        tone = DeskTone.Butter,
+        tools = listOf(
+            "screen_wake", "screen_sleep", "is_screen_on", "get_brightness", "set_brightness",
+            "get_auto_rotate", "set_auto_rotate", "set_screen_timeout", "get_display_info", "set_font_scale",
+        ),
+    ),
+    ToolGroup(
+        title = "Audio & Media",
+        tone = DeskTone.Orchid,
+        tools = listOf(
+            "get_volumes", "set_volume", "volume_up", "volume_down", "mute_media",
+            "media_play_pause", "media_next", "media_previous", "media_stop", "is_music_playing",
+        ),
+    ),
+    ToolGroup(
+        title = "Connectivity & Network",
+        tone = DeskTone.Sky,
+        tools = listOf(
+            "get_wifi_info", "set_wifi", "set_mobile_data", "set_bluetooth", "get_bluetooth_status",
+            "set_airplane_mode", "get_ip_address", "ping_host", "dns_lookup", "http_probe",
+        ),
+    ),
+    ToolGroup(
+        title = "Apps & Permissions",
+        tone = DeskTone.Sage,
+        tools = listOf(
+            "install_apk_from_url", "launch_app", "force_stop_app", "list_installed_apps", "search_apps",
+            "get_app_info", "open_url", "open_deep_link", "open_app_settings", "clear_app_cache",
+            "grant_permission", "revoke_permission", "is_app_running",
+        ),
+    ),
+    ToolGroup(
+        title = "Settings & Intents",
+        tone = DeskTone.Lavender,
+        tools = listOf(
+            "open_settings", "open_wifi_settings", "open_bluetooth_settings", "open_display_settings", "open_battery_settings",
+            "open_dev_options", "open_accessibility_settings", "send_broadcast", "start_activity_intent", "share_text_intent",
+        ),
+    ),
+    ToolGroup(
+        title = "Files, Storage & Shell",
+        tone = DeskTone.Paper,
+        tools = listOf(
+            "run_shell", "file_list", "file_read", "file_write", "file_delete",
+            "file_stat", "file_search", "file_copy", "file_move", "file_mkdir", "storage_usage",
+        ),
+    ),
+    ToolGroup(
+        title = "Notifications & Clipboard",
+        tone = DeskTone.Butter,
+        tools = listOf(
+            "list_notifications", "clear_notifications", "get_clipboard", "set_clipboard",
+            "set_alarm", "set_timer", "show_toast", "vibrate_device",
+        ),
+    ),
+    ToolGroup(
+        title = "Device & Diagnostics",
+        tone = DeskTone.Lavender,
+        tools = listOf(
+            "bridge_doctor", "device_full_telemetry", "device_info", "run_perf_trace", "get_crashes", "gguf_info",
+            "read_logcat", "clear_logcat", "get_battery_stats", "get_thermal_status", "get_memory_info",
+            "get_cpu_usage", "get_top_processes", "get_props", "get_running_services", "get_gpu_info", "get_window_stack",
+        ),
+    ),
+)"""
+if old_groups in src:
+    src = src.replace(old_groups, new_groups, 1)
+
 ui_path.write_text(src, encoding="utf-8")
 assert "LiquidFillProgressBar(" in src and "CometRingLoader(" in src and "CopyCheckMorphIcon(" in src and "ambientColor = Color.Black.copy(alpha = 0.08f)" in src
 
 # ---------------------------------------------------------------------------
-# 2. BridgeTools.kt MuseDive-Speed Accessibility Engine Upgrades
+# 2. BridgeTools.kt MuseDive-Speed Accessibility Engine Upgrades + SuperTools
 # ---------------------------------------------------------------------------
 tools_path = repo_root / "app/src/main/java/com/box/bridge/mcp/BridgeTools.kt"
 tsrc = tools_path.read_text(encoding="utf-8")
@@ -373,8 +502,13 @@ new_input_a11y = """        if (a11y != null) {
 if old_input_a11y in tsrc:
     tsrc = tsrc.replace(old_input_a11y, new_input_a11y, 1)
 
+old_unknown = '            else -> ToolResult.text("Unknown tool: $name", isError = true)'
+new_unknown = '            else -> BridgeSuperTools.execute(context, name, args) ?: ToolResult.text("Unknown tool: $name", isError = true)'
+if old_unknown in tsrc:
+    tsrc = tsrc.replace(old_unknown, new_unknown, 1)
+
 tools_path.write_text(tsrc, encoding="utf-8")
-assert "clickNodeDirect(" in tsrc and "awaitUiChange(" in tsrc and "setFocusedText(" in tsrc and "scrollDirection(" in tsrc and "native-intent" in tsrc and "resolve-activity" in tsrc and "monkey -p" not in tsrc
+assert "clickNodeDirect(" in tsrc and "awaitUiChange(" in tsrc and "setFocusedText(" in tsrc and "scrollDirection(" in tsrc and "native-intent" in tsrc and "resolve-activity" in tsrc and "monkey -p" not in tsrc and "BridgeSuperTools.execute" in tsrc
 
 # ---------------------------------------------------------------------------
 # 3. Launcher Icon Generation from tools/ci/app_icon.webp.b64
@@ -410,4 +544,4 @@ if icon_b64_path.exists():
     )
     assert (mipmap_dir / "ic_launcher.webp").stat().st_size > 10000
 
-print("apply_ui_polish.py (v1.8.1 UI + MuseDive-speed A11y + App Icon) applied and verified cleanly!")
+print("apply_ui_polish.py (v1.9.0 UI + 115 Tools + MuseDive-speed A11y + App Icon) applied and verified cleanly!")

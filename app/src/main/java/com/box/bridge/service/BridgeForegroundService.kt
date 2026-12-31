@@ -16,6 +16,7 @@ import com.box.bridge.MainActivity
 import com.box.bridge.mcp.McpHttpServer
 import com.box.bridge.shell.ShellEngine
 import com.box.bridge.tunnel.CloudflareTunnelManager
+import com.box.bridge.tunnel.BridgeRelaySync
 import com.box.bridge.tunnel.PinggyTunnelManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -91,6 +92,7 @@ class BridgeForegroundService : Service() {
                 lastError = null,
             )
         }
+        BridgeRelaySync.startWatching(serviceScope)
         serviceScope.launch {
             runCatching { BridgeAccessibilityService.ensureEnabledViaShizuku() }
 
@@ -116,6 +118,7 @@ class BridgeForegroundService : Service() {
     }
 
     private fun stopBridge() {
+        BridgeRelaySync.stop()
         pinggyTunnel.stop()
         cloudflareTunnel.stop()
         mcpServer.stop()

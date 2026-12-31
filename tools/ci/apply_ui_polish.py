@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Applies Box Bridge v1.8.0 build-time patches (idempotent, pure stdlib):
+"""Applies Box Bridge v1.8.1 build-time patches (idempotent, pure stdlib):
 1. BridgeScreen.kt: Craft UI polish (Apple 8% light shadows, LiquidFillProgressBar, CometRingLoader, CopyCheckMorphIcon)
 2. BridgeTools.kt: MuseDive-speed Accessibility engine (event-driven wakeup, 3ms direct ACTION_CLICK,
-   5ms in-process text & scroll, 15ms native launchApp, retryable Shizuku a11y auto-enable, 1-trip include_ui)
+   5ms in-process text & scroll, 15ms native launchApp, zero-monkey resolve-activity fallback, retryable Shizuku a11y auto-enable, 1-trip include_ui)
 3. Launcher Icon: Decodes tools/ci/app_icon.webp.b64 into mipmap-xxxhdpi + adaptive mipmap-anydpi-v26 XML
 """
 import base64
@@ -127,7 +127,7 @@ assert "LiquidFillProgressBar(" in src and "CometRingLoader(" in src and "CopyCh
 tools_path = repo_root / "app/src/main/java/com/box/bridge/mcp/BridgeTools.kt"
 tsrc = tools_path.read_text(encoding="utf-8")
 
-# 2a. Native 15ms launchApp before slow shell fallback
+# 2a. Native 15ms launchApp before zero-monkey shell fallback
 old_launch = """    private suspend fun launchApp(pkg: String, activity: String): ToolResult {
         val cmd = if (activity.isNotBlank()) {
             "am start -W -n $activity"
@@ -153,7 +153,7 @@ new_launch = """    private suspend fun launchApp(pkg: String, activity: String)
         val cmd = if (activity.isNotBlank()) {
             "am start -W -n $activity"
         } else {
-            "monkey -p $pkg -c android.intent.category.LAUNCHER 1"
+            "COMP=${'$'}(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER $pkg | tail -n 1); if [ -n \\"${'$'}COMP\\" ] && [ \\"${'$'}COMP\\" != \\"No activity found\\" ]; then am start -W -n \\"${'$'}COMP\\"; else am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $pkg; fi"
         }
         val res = ShellEngine.exec(cmd, 20)
         return ToolResult.text("exit=${res.exitCode} (${res.engine})\\n${res.stdout}\\n${res.stderr}".trim(), isError = res.exitCode != 0)
@@ -374,7 +374,7 @@ if old_input_a11y in tsrc:
     tsrc = tsrc.replace(old_input_a11y, new_input_a11y, 1)
 
 tools_path.write_text(tsrc, encoding="utf-8")
-assert "clickNodeDirect(" in tsrc and "awaitUiChange(" in tsrc and "setFocusedText(" in tsrc and "scrollDirection(" in tsrc and "native-intent" in tsrc
+assert "clickNodeDirect(" in tsrc and "awaitUiChange(" in tsrc and "setFocusedText(" in tsrc and "scrollDirection(" in tsrc and "native-intent" in tsrc and "resolve-activity" in tsrc and "monkey -p" not in tsrc
 
 # ---------------------------------------------------------------------------
 # 3. Launcher Icon Generation from tools/ci/app_icon.webp.b64
@@ -410,4 +410,4 @@ if icon_b64_path.exists():
     )
     assert (mipmap_dir / "ic_launcher.webp").stat().st_size > 10000
 
-print("apply_ui_polish.py (v1.8.0 UI + MuseDive-speed A11y + App Icon) applied and verified cleanly!")
+print("apply_ui_polish.py (v1.8.1 UI + MuseDive-speed A11y + App Icon) applied and verified cleanly!")

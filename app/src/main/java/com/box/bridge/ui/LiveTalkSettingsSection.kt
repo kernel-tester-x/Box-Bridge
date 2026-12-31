@@ -36,13 +36,15 @@ internal fun LiveTalkSettingsSection(context: Context) {
     val c = clear
     val feel = rememberFeel()
     val liveTalkEnabled by LiveTalkMode.enabled.collectAsState()
+    var tapToTalk by remember { mutableStateOf(BridgePrefs.isTapToTalk(context)) }
+    var wakeWordOnly by remember { mutableStateOf(BridgePrefs.isWakeWordOnly(context)) }
     var autoGemini by remember { mutableStateOf(BridgePrefs.isAutoGeminiHandoff(context)) }
     var fullAccess by remember { mutableStateOf(BridgePrefs.isFullGeminiAccess(context)) }
     var voiceReplies by remember { mutableStateOf(BridgePrefs.isVoiceReplies(context)) }
     var geminiKey by remember { mutableStateOf(BridgePrefs.getGeminiApiKey(context)) }
     val fieldShape = Squircle(concentricRadius(30.dp, 16.dp))
 
-    Text("LIVE TALK & GEMINI BRAIN", style = ClearType.Eyebrow, color = c.inkSoft)
+    Text("LIVE TALK & SKYDIVE BRAIN", style = ClearType.Eyebrow, color = c.inkSoft)
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -57,9 +59,9 @@ internal fun LiveTalkSettingsSection(context: Context) {
             )
             Text(
                 text = if (liveTalkEnabled) {
-                    "Floating mic pill is listening · toggle off anytime"
+                    "Floating pill active · toggle off anytime"
                 } else {
-                    "Talk hands-free while Box Bridge drives"
+                    "Optional floating voice control pill"
                 },
                 style = ClearType.Caption,
                 color = c.inkSoft,
@@ -80,17 +82,38 @@ internal fun LiveTalkSettingsSection(context: Context) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text("Auto-Send to Gemini App", style = ClearType.BodyStrong, color = c.ink)
-            Text("Sends complex voice requests straight to Gemini automatically", style = ClearType.Caption, color = c.inkSoft)
+            Text("Tap-to-Talk Mode", style = ClearType.BodyStrong, color = c.ink)
+            Text("Tap MIC for one command · stops accidental triggers", style = ClearType.Caption, color = c.inkSoft)
         }
         GlassToggle(
-            checked = autoGemini,
+            checked = tapToTalk,
             onCheckedChange = { on ->
                 feel(if (on) Feel.ToggleOn else Feel.ToggleOff)
-                autoGemini = on
-                BridgePrefs.setAutoGeminiHandoff(context, on)
+                tapToTalk = on
+                BridgePrefs.setTapToTalk(context, on)
             },
         )
+    }
+
+    if (!tapToTalk) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Wake Word (\"Hey Box\")", style = ClearType.BodyStrong, color = c.ink)
+                Text("Only act in continuous mode when you say \"Hey Box\"", style = ClearType.Caption, color = c.inkSoft)
+            }
+            GlassToggle(
+                checked = wakeWordOnly,
+                onCheckedChange = { on ->
+                    feel(if (on) Feel.ToggleOn else Feel.ToggleOff)
+                    wakeWordOnly = on
+                    BridgePrefs.setWakeWordOnly(context, on)
+                },
+            )
+        }
     }
 
     Row(
@@ -100,7 +123,7 @@ internal fun LiveTalkSettingsSection(context: Context) {
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text("Full Access for Gemini", style = ClearType.BodyStrong, color = c.ink)
-            Text("Unrestricted 265 phone abilities, shell & instant driving", style = ClearType.Caption, color = c.inkSoft)
+            Text("Unrestricted 265 MCP testing, Shizuku shell & driving", style = ClearType.Caption, color = c.inkSoft)
         }
         GlassToggle(
             checked = fullAccess,
@@ -118,8 +141,27 @@ internal fun LiveTalkSettingsSection(context: Context) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
+            Text("Auto-Send to Gemini App", style = ClearType.BodyStrong, color = c.ink)
+            Text("Off by default · say \"Ask Gemini ...\" anytime instead", style = ClearType.Caption, color = c.inkSoft)
+        }
+        GlassToggle(
+            checked = autoGemini,
+            onCheckedChange = { on ->
+                feel(if (on) Feel.ToggleOn else Feel.ToggleOff)
+                autoGemini = on
+                BridgePrefs.setAutoGeminiHandoff(context, on)
+            },
+        )
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
             Text("Spoken Voice Replies", style = ClearType.BodyStrong, color = c.ink)
-            Text("Speak short confirmations when tasks finish", style = ClearType.Caption, color = c.inkSoft)
+            Text("Speak short confirmations when on-device brain finishes", style = ClearType.Caption, color = c.inkSoft)
         }
         GlassToggle(
             checked = voiceReplies,
@@ -137,7 +179,7 @@ internal fun LiveTalkSettingsSection(context: Context) {
             geminiKey = it
             BridgePrefs.setGeminiApiKey(context, it)
         },
-        label = { Text("Optional Gemini API Key (on-device driving)") },
+        label = { Text("Gemini API Key (Skydive on-device vision brain)") },
         singleLine = true,
         shape = fieldShape,
         modifier = Modifier.fillMaxWidth(),

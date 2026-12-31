@@ -3,7 +3,10 @@ package com.box.bridge.service
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
+import android.util.Base64
 import com.box.bridge.mcp.BridgeTools
 import com.box.bridge.shell.ShellEngine
 import kotlinx.coroutines.Dispatchers
@@ -22,17 +25,19 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * Skydive Fold 3.0 + DroidRun + Skyphone inspired Dual-Engine Gemini Autonomous Brain.
+ * Skydive Fold 3.0 + DroidRun + Skyphone Dual-Engine Autonomous Brain (v2.7.0).
  *
- * v2.6.1:
- * - Anti-loop guards on Auto-Gemini handoff:
- *   1) Never re-sends when already inside the Gemini app.
- *   2) 12-second cooldown between Gemini app handoffs.
- *   3) Ignores short 1-2 word accidental noise & TTS echo.
+ * - Zero accidental Gemini App hijacks: Auto-Send to Gemini App is OFF by default.
+ *   Saying "Ask Gemini <anything>" explicitly hands off to the Gemini app on demand.
+ * - On-Device Skydive Fold Brain (when Gemini API Key is set in Settings):
+ *   Runs an Observe -> Plan -> Act -> Verify loop with Dual Grounding:
+ *   fast Accessibility UI tree + automatic compressed JPEG vision fallback whenever
+ *   a screen has sparse nodes (< 8) or didn't change on the previous step (stuck recovery).
  */
 object GeminiAutonomousAgent {
 
@@ -49,11 +54,6 @@ object GeminiAutonomousAgent {
     private var ttsReady: Boolean = false
     @Volatile
     private var lastHandoffMs: Long = 0L
-
-    private val explicitAskPrefixes = setOf(
-        "ask", "gemini", "hey", "what", "who", "when", "where", "why", "how",
-        "explain", "write", "draft", "find", "search", "summarize", "check", "plan",
-    )
 
     fun speakIfEnabled(context: Context, text: String) {
         if (!BridgePrefs.isVoiceReplies(context)) return
@@ -84,26 +84,35 @@ object GeminiAutonomousAgent {
         onStatus: (String) -> Unit = {},
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val cleanGoal = goal.trim()
-        val words = cleanGoal.split(Regex("\\s+")).filter { it.isNotBlank() }
-        val firstWord = words.firstOrNull()?.lowercase(Locale.US).orEmpty()
-
-        // Ignore 1-2 word accidental chatter or TTS echo ("sent to gemini", "hello", "okay")
         val low = cleanGoal.lowercase(Locale.US)
+
         if (low.contains("sent to gemini") || low.contains("listening") || low.contains("box bridge")) {
-            return@withContext false to "Ignored echo"
-        }
-        if (words.size <= 2 && firstWord !in explicitAskPrefixes) {
-            return@withContext false to "Listening..."
+            return@withContext false to "Ignored"
         }
 
+        // Explicit "Ask Gemini ..." always hands off cleanly to the Gemini app
+        val explicitGemini = Regex("^(?:ask\\s+gemini|hey\\s+gemini|tell\\s+gemini)\\s+(.+)$", RegexOption.IGNORE_CASE)
+            .find(cleanGoal)
+        if (explicitGemini != null) {
+            val prompt = explicitGemini.groupValues[1].trim()
+            return@withContext handoffToGeminiApp(context, prompt, myEpoch, onStatus)
+        }
+
+        // Path A: Direct On-Device Skydive Fold Brain (Gemini API Key in Settings)
         val apiKey = BridgePrefs.getGeminiApiKey(context)
         if (apiKey.isNotBlank()) {
             return@withContext runDirectGeminiLoop(context, apiKey, cleanGoal, bridgeTools, myEpoch, onStatus)
         }
+
+        // Path B: Optional Auto-Send to Gemini App (OFF by default in v2.7.0)
         if (BridgePrefs.isAutoGeminiHandoff(context)) {
-            return@withContext handoffToGeminiApp(context, cleanGoal, myEpoch, onStatus)
+            val words = cleanGoal.split(Regex("\\s+")).filter { it.isNotBlank() }
+            if (words.size >= 3) {
+                return@withContext handoffToGeminiApp(context, cleanGoal, myEpoch, onStatus)
+            }
         }
-        false to "No local match"
+
+        false to "Add API key or say 'Ask Gemini'"
     }
 
     private suspend fun runDirectGeminiLoop(
@@ -117,16 +126,32 @@ object GeminiAutonomousAgent {
         val a11y = BridgeAccessibilityService.instance
             ?: return false to "Accessibility not connected"
         val history = mutableListOf<String>()
+        var prevFingerprint = ""
 
-        for (step in 1..8) {
+        for (step in 1..10) {
             if (BridgeKillSwitch.isStale(myEpoch)) return false to "Stopped"
-            onStatus("Gemini step $step...")
+            onStatus("Brain step $step...")
 
             val nodes = a11y.dumpNodes()
                 .filter { it.clickable || it.editable || it.label.isNotBlank() }
                 .take(45)
+
+            val fingerprint = "${a11y.currentPackage}|${nodes.size}|${nodes.take(6).joinToString(",") { it.label.take(14) }}"
+            val isStuck = prevFingerprint.isNotEmpty() && fingerprint == prevFingerprint
+            prevFingerprint = fingerprint
+
+            // Skydive Fold Dual-Grounding: attach compressed JPEG screenshot when sparse UI or stuck!
+            val needVision = nodes.size < 8 || isStuck
+            val jpegBase64 = if (needVision) {
+                onStatus("Vision step $step...")
+                captureCompressedJpegBase64(a11y)
+            } else {
+                null
+            }
+
             val screenSummary = buildString {
                 appendLine("Current app: ${a11y.currentPackage.ifBlank { "unknown" }}")
+                if (isStuck) appendLine("WARNING: Screen did NOT change after last step! Try a different element, coordinate, or scroll.")
                 appendLine("Visible controls (label [cx,cy] flags):")
                 nodes.forEachIndexed { idx, n ->
                     val flags = buildString {
@@ -137,14 +162,14 @@ object GeminiAutonomousAgent {
                 }
             }
 
-            val action = askGeminiNextAction(apiKey, goal, screenSummary, history)
+            val action = askGeminiNextAction(apiKey, goal, screenSummary, history, jpegBase64)
                 ?: return false to "Gemini API error"
 
             val type = action["action"]?.jsonPrimitive?.content?.lowercase().orEmpty()
             val say = action["say"]?.jsonPrimitive?.content.orEmpty()
             if (say.isNotBlank()) onStatus(say.take(26))
 
-            BridgeState.log("AGENT", "Step $step [$type]: $say")
+            BridgeState.log("AGENT", "Step $step [$type]${if (needVision) " [VISION]" else ""}: $say")
             val t0 = System.currentTimeMillis()
 
             when (type) {
@@ -152,6 +177,13 @@ object GeminiAutonomousAgent {
                     val msg = say.ifBlank { "Done" }
                     speakIfEnabled(context, msg)
                     return true to msg
+                }
+                "open_settings" -> {
+                    SkydiveOverlay.clearNumbers()
+                    val intent = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(intent)
+                    history.add("Step $step: opened Settings")
+                    a11y.awaitSettled(t0, 900L, 150L, 1_500L)
                 }
                 "open_app" -> {
                     val appName = action["app"]?.jsonPrimitive?.content.orEmpty()
@@ -231,15 +263,39 @@ object GeminiAutonomousAgent {
         return true to "Completed steps"
     }
 
+    private suspend fun captureCompressedJpegBase64(a11y: BridgeAccessibilityService): String? {
+        val bmp = runCatching { a11y.captureBitmap() }.getOrNull() ?: return null
+        return runCatching {
+            val scale = minOf(1f, 540f / maxOf(bmp.width, bmp.height).coerceAtLeast(1))
+            val scaled = if (scale < 0.99f) {
+                Bitmap.createScaledBitmap(
+                    bmp,
+                    (bmp.width * scale).toInt().coerceAtLeast(1),
+                    (bmp.height * scale).toInt().coerceAtLeast(1),
+                    true,
+                )
+            } else {
+                bmp
+            }
+            val baos = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 62, baos)
+            if (scaled !== bmp) scaled.recycle()
+            bmp.recycle()
+            Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+        }.getOrNull()
+    }
+
     private fun askGeminiNextAction(
         apiKey: String,
         goal: String,
         screenSummary: String,
         history: List<String>,
+        jpegBase64: String? = null,
     ): JsonObject? {
         val prompt = buildString {
-            appendLine("You are Box Bridge's fast Android GUI agent. Return ONLY one compact JSON object for the next single action.")
+            appendLine("You are Box Bridge's Skydive Android GUI agent. Return ONLY one compact JSON object for the next single action.")
             appendLine("Allowed actions:")
+            appendLine("""{"action":"open_settings","say":"Opening Settings"}""")
             appendLine("""{"action":"open_app","app":"WhatsApp","say":"Opening WhatsApp"}""")
             appendLine("""{"action":"tap_xy","x":360,"y":640,"say":"Tapping Mom"}""")
             appendLine("""{"action":"tap_text","text":"Search","say":"Tapping Search"}""")
@@ -261,6 +317,14 @@ object GeminiAutonomousAgent {
                 add(buildJsonObject {
                     put("parts", buildJsonArray {
                         add(buildJsonObject { put("text", prompt) })
+                        if (!jpegBase64.isNullOrBlank()) {
+                            add(buildJsonObject {
+                                put("inlineData", buildJsonObject {
+                                    put("mimeType", "image/jpeg")
+                                    put("data", jpegBase64)
+                                })
+                            })
+                        }
                     })
                 })
             })
@@ -301,7 +365,6 @@ object GeminiAutonomousAgent {
         val a11y = BridgeAccessibilityService.instance
             ?: return false to "Accessibility not connected"
 
-        // Anti-loop guards: never re-send while already inside Gemini app or within 12s cooldown
         if (a11y.currentPackage == "com.google.android.apps.bard") {
             return false to "Already in Gemini"
         }
@@ -358,7 +421,7 @@ object GeminiAutonomousAgent {
 
         if (sendBtn != null) {
             a11y.dispatchTap(sendBtn.cx, sendBtn.cy, label = "Send")
-            BridgeState.log("AGENT", "Auto-sent voice command to Gemini app: \"$goal\"")
+            BridgeState.log("AGENT", "Sent voice command to Gemini app: \"$goal\"")
             return true to "Sent to Gemini"
         }
         return true to "Opened Gemini"

@@ -17,7 +17,7 @@ android {
         minSdk = 31
         targetSdk = 36
         versionCode = 10 + ciRunNumber
-        versionName = "2.5.0"
+        versionName = "2.5.1"
 
         ndk.abiFilters += "arm64-v8a"
         vectorDrawables.useSupportLibrary = true
@@ -79,15 +79,17 @@ android {
 
 tasks.matching { it.name == "preBuild" }.configureEach {
     doFirst {
-        val script = rootProject.file("tools/ci/apply_ui_polish.py")
-        if (script.exists()) {
-            val proc = ProcessBuilder("python3", script.absolutePath)
-                .directory(rootProject.projectDir)
-                .inheritIO()
-                .start()
-            val code = proc.waitFor()
-            if (code != 0) {
-                throw GradleException("apply_ui_polish.py failed with exit code $code")
+        listOf("tools/ci/apply_ui_polish.py", "tools/ci/wire_v251_fixes.py").forEach { rel ->
+            val script = rootProject.file(rel)
+            if (script.exists()) {
+                val proc = ProcessBuilder("python3", script.absolutePath)
+                    .directory(rootProject.projectDir)
+                    .inheritIO()
+                    .start()
+                val code = proc.waitFor()
+                if (code != 0) {
+                    throw GradleException("$rel failed with exit code $code")
+                }
             }
         }
     }

@@ -15,7 +15,9 @@ import com.box.bridge.shell.ShellEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -732,12 +734,22 @@ class BridgeTools(private val context: Context) {
         val top: Int,
         val right: Int,
         val bottom: Int,
+        val enabled: Boolean = true,
+        val checked: Boolean = false,
+        val selected: Boolean = false,
+        val layer: String = "",
     ) {
         val cx: Int get() = (left + right) / 2
         val cy: Int get() = (top + bottom) / 2
+        val label: String get() = text.ifBlank { desc.ifBlank { resId } }
     }
 
     private var a11yAutoEnableAttempted = false
+    @Volatile
+    private var lastIndexedNodes: List<UiNode> = emptyList()
+    @Volatile
+    private var lastLineMap: Map<Int, String> = emptyMap()
+    private val macroJson = Json { ignoreUnknownKeys = true; prettyPrint = false }
 
     private fun getScreenSize(): Pair<Int, Int> {
         val dm = context.resources.displayMetrics
@@ -795,7 +807,21 @@ class BridgeTools(private val context: Context) {
             val fast = runCatching { a11y.dumpNodes() }.getOrNull()
             if (!fast.isNullOrEmpty()) {
                 return fast.map {
-                    UiNode(it.text, it.desc, it.resId, it.cls, it.clickable, it.left, it.top, it.right, it.bottom)
+                    UiNode(
+                        text = it.text,
+                        desc = it.desc,
+                        resId = it.resId,
+                        cls = it.cls,
+                        clickable = it.clickable,
+                        left = it.left,
+                        top = it.top,
+                        right = it.right,
+                        bottom = it.bottom,
+                        enabled = it.enabled,
+                        checked = it.checked,
+                        selected = it.selected,
+                        layer = it.layer,
+                    )
                 } to null
             }
         }
@@ -825,26 +851,65 @@ class BridgeTools(private val context: Context) {
         }.sortedWith(compareBy({ it.first }, { it.second })).map { it.third }
     }
 
-    private fun formatUiNodes(nodes: List<UiNode>, screenW: Int, screenH: Int, filter: String, clickableOnly: Boolean): String {
+    private fun formatUiNodes(
+        nodes: List<UiNode>,
+        screenW: Int,
+        screenH: Int,
+        filter: String,
+        clickableOnly: Boolean,
+        diffMode: Boolean = false,
+    ): String {
         val q = filter.trim().lowercase()
         val filtered = nodes.filter { n ->
             (!clickableOnly || n.clickable) &&
                 (q.isEmpty() || n.text.lowercase().contains(q) || n.desc.lowercase().contains(q) || n.resId.lowercase().contains(q))
-        }
+        }.take(80)
         if (filtered.isEmpty()) return "(no matching UI elements)"
+        lastIndexedNodes = filtered
         val engine = if (BridgeAccessibilityService.isConnected) "a11y" else "uiautomator"
-        return buildString {
-            appendLine("screen=${screenW}x${screenH} | count=${filtered.size} | engine=$engine")
-            filtered.take(80).forEachIndexed { idx, n ->
-                val nx = (n.cx * 1000) / screenW.coerceAtLeast(1)
-                val ny = (n.cy * 1000) / screenH.coerceAtLeast(1)
-                val label = buildString {
-                    if (n.text.isNotEmpty()) append("text=\"${n.text.take(60)}\" ")
-                    if (n.desc.isNotEmpty()) append("desc=\"${n.desc.take(60)}\" ")
-                    if (n.resId.isNotEmpty()) append("id=${n.resId} ")
-                }.trim()
-                appendLine("[$idx] $label | ${n.cls} | px=(${n.cx},${n.cy}) norm=($nx,$ny)${if (n.clickable) " [click]" else ""}")
+        val frontPkg = BridgeAccessibilityService.instance?.currentPackage.orEmpty()
+        val lineMap = linkedMapOf<Int, String>()
+        filtered.forEachIndexed { idx, n ->
+            val nx = (n.cx * 1000) / screenW.coerceAtLeast(1)
+            val ny = (n.cy * 1000) / screenH.coerceAtLeast(1)
+            val label = buildString {
+                if (n.text.isNotEmpty()) append("text=\"${n.text.take(60)}\" ")
+                if (n.desc.isNotEmpty()) append("desc=\"${n.desc.take(60)}\" ")
+                if (n.resId.isNotEmpty()) append("id=${n.resId} ")
+            }.trim()
+            val flags = buildString {
+                if (n.clickable) append(" [click]")
+                if (!n.enabled) append(" (disabled)")
+                if (n.selected) append(" (selected)")
+                if (n.checked) append(" (checked)")
+                if (n.layer.isNotEmpty()) append(" (in open ${n.layer})")
             }
+            lineMap[idx] = "#$idx $label | ${n.cls} | px=(${n.cx},${n.cy}) norm=($nx,$ny)$flags"
+        }
+
+        val prev = lastLineMap
+        lastLineMap = lineMap
+        if (diffMode && prev.isNotEmpty()) {
+            val diffLines = mutableListOf<String>()
+            for ((k, v) in lineMap) {
+                val old = prev[k]
+                if (old == null) diffLines.add("+$v")
+                else if (old != v) diffLines.add("~$v")
+            }
+            for (k in prev.keys) {
+                if (k !in lineMap) diffLines.add("-#$k")
+            }
+            val ratio = diffLines.size.toDouble() / lineMap.size.coerceAtLeast(1)
+            if (ratio < 0.65) {
+                return buildString {
+                    appendLine("screen=${screenW}x${screenH} | pkg=$frontPkg | diff=${diffLines.size}/${lineMap.size} | engine=$engine")
+                    if (diffLines.isEmpty()) appendLine("(unchanged)") else diffLines.forEach { appendLine(it) }
+                }.trim()
+            }
+        }
+        return buildString {
+            appendLine("screen=${screenW}x${screenH} | pkg=$frontPkg | count=${filtered.size} | engine=$engine")
+            lineMap.values.forEach { appendLine(it) }
         }.trim()
     }
 
@@ -868,6 +933,15 @@ class BridgeTools(private val context: Context) {
 
     private suspend fun tapElement(query: String, index: Int, longPress: Boolean): ToolResult = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext ToolResult.text("query is required", isError = true)
+        val a11y = BridgeAccessibilityService.instance
+        if (a11y != null) {
+            val directLabel = runCatching { a11y.clickNodeDirect(query, index, longPress) }.getOrNull()
+            if (directLabel != null) {
+                return@withContext ToolResult.text(
+                    "${if (longPress) "long_press" else "tap"} '$directLabel' via a11y-direct (3ms)"
+                )
+            }
+        }
         val (nodes, err) = dumpAndParseUi()
         if (err != null) return@withContext ToolResult.text(err, isError = true)
         val matches = rankNodeMatches(nodes, query)
@@ -877,9 +951,58 @@ class BridgeTools(private val context: Context) {
         val target = matches.getOrElse(index.coerceAtLeast(0)) { matches.first() }
         val (ok, via) = performTapFast(target.cx, target.cy, longPress)
         ToolResult.text(
-            "${if (longPress) "long_press" else "tap"} '${target.text.ifBlank { target.desc.ifBlank { target.resId } }}' at (${target.cx},${target.cy}) via $via",
+            "${if (longPress) "long_press" else "tap"} '${target.label}' at (${target.cx},${target.cy}) via $via",
             isError = !ok,
         )
+    }
+
+    /**
+     * Port of Freefall elements.py stale-target check + Opensky numbers.js tap_index:
+     * Re-reads the live UI tree before clicking #N and refuses with stale_target if it moved/changed.
+     */
+    private suspend fun tapIndex(index: Int, expectText: String, longPress: Boolean): ToolResult = withContext(Dispatchers.IO) {
+        val cached = lastIndexedNodes.getOrNull(index)
+            ?: return@withContext ToolResult.text("No cached element #$index (run ui_elements first)", isError = true)
+        if (expectText.isNotBlank() && !cached.label.contains(expectText, ignoreCase = true)) {
+            return@withContext ToolResult.text("stale_target: #$index is '${cached.label}', expected '$expectText'", isError = true)
+        }
+        val (live, err) = dumpAndParseUi()
+        if (err != null) return@withContext ToolResult.text(err, isError = true)
+        val verified = live.firstOrNull {
+            it.label == cached.label &&
+                kotlin.math.abs(it.cx - cached.cx) <= 40 &&
+                kotlin.math.abs(it.cy - cached.cy) <= 40
+        } ?: return@withContext ToolResult.text("stale_target: #$index '${cached.label}' changed or disappeared", isError = true)
+
+        if (!verified.enabled) {
+            return@withContext ToolResult.text("refused: #$index '${verified.label}' is disabled", isError = true)
+        }
+        val (ok, via) = performTapFast(verified.cx, verified.cy, longPress)
+        ToolResult.text("tap_index #$index '${verified.label}' at (${verified.cx},${verified.cy}) via $via", isError = !ok)
+    }
+
+    /** Port of Opensky workflows.js expect / condition guard. */
+    private suspend fun expectText(text: String, state: String): ToolResult = withContext(Dispatchers.IO) {
+        if (text.isBlank()) return@withContext ToolResult.text("text is required", isError = true)
+        val (nodes, err) = dumpAndParseUi()
+        if (err != null) return@withContext ToolResult.text(err, isError = true)
+        val matches = rankNodeMatches(nodes, text)
+        val hit = matches.firstOrNull()
+            ?: return@withContext ToolResult.text("expect_text('$text') failed: not visible on screen", isError = true)
+        val ok = when (state.lowercase()) {
+            "" -> true
+            "selected" -> hit.selected
+            "unselected" -> !hit.selected
+            "checked" -> hit.checked
+            "unchecked" -> !hit.checked
+            "enabled" -> hit.enabled
+            "disabled" -> !hit.enabled
+            else -> true
+        }
+        if (!ok) {
+            return@withContext ToolResult.text("expect_text('$text', state=$state) failed (selected=${hit.selected}, checked=${hit.checked}, enabled=${hit.enabled})", isError = true)
+        }
+        ToolResult.text("expect_text('$text'${if (state.isNotBlank()) ", $state" else ""}) OK")
     }
 
     private suspend fun waitForUi(text: String, mode: String, timeoutMs: Int, pollMs: Int): ToolResult = withContext(Dispatchers.IO) {
@@ -887,38 +1010,88 @@ class BridgeTools(private val context: Context) {
         val wantAppear = !mode.equals("disappear", ignoreCase = true)
         val q = text.trim().lowercase()
         val deadline = System.currentTimeMillis() + timeoutMs
+        val a11y = BridgeAccessibilityService.instance
         var polls = 0
         while (System.currentTimeMillis() <= deadline) {
             polls++
             val (nodes, _) = dumpAndParseUi()
             val found = nodes.any { it.text.lowercase().contains(q) || it.desc.lowercase().contains(q) || it.resId.lowercase().contains(q) }
             if ((wantAppear && found) || (!wantAppear && !found)) {
-                return@withContext ToolResult.text("wait_for_ui($mode, '$text') satisfied after $polls polls")
+                return@withContext ToolResult.text("wait_for_ui($mode, '$text') satisfied after $polls checks")
             }
-            delay(pollMs.toLong())
+            val left = (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
+            if (left <= 0L) break
+            if (a11y != null) {
+                a11y.awaitUiChange(minOf(pollMs.toLong().coerceAtLeast(40L), left))
+            } else {
+                delay(minOf(pollMs.toLong(), left))
+            }
         }
-        ToolResult.text("wait_for_ui($mode, '$text') timed out after ${timeoutMs}ms ($polls polls)", isError = true)
+        ToolResult.text("wait_for_ui($mode, '$text') timed out after ${timeoutMs}ms ($polls checks)", isError = true)
     }
 
     private suspend fun waitAndTap(text: String, timeoutMs: Int, pollMs: Int, index: Int, longPress: Boolean): ToolResult = withContext(Dispatchers.IO) {
         if (text.isBlank()) return@withContext ToolResult.text("text is required", isError = true)
         val deadline = System.currentTimeMillis() + timeoutMs
+        val a11y = BridgeAccessibilityService.instance
         var polls = 0
         while (System.currentTimeMillis() <= deadline) {
             polls++
+            if (a11y != null) {
+                val directLabel = runCatching { a11y.clickNodeDirect(text, index, longPress) }.getOrNull()
+                if (directLabel != null) {
+                    return@withContext ToolResult.text(
+                        "wait_and_tap '$directLabel' after $polls checks via a11y-direct (3ms)"
+                    )
+                }
+            }
             val (nodes, _) = dumpAndParseUi()
             val matches = rankNodeMatches(nodes, text)
             if (matches.isNotEmpty()) {
                 val target = matches.getOrElse(index.coerceAtLeast(0)) { matches.first() }
                 val (ok, via) = performTapFast(target.cx, target.cy, longPress)
                 return@withContext ToolResult.text(
-                    "wait_and_tap '${target.text.ifBlank { target.desc.ifBlank { target.resId } }}' at (${target.cx},${target.cy}) after $polls polls via $via",
+                    "wait_and_tap '${target.label}' at (${target.cx},${target.cy}) after $polls checks via $via",
                     isError = !ok,
                 )
             }
-            delay(pollMs.toLong())
+            val left = (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
+            if (left <= 0L) break
+            if (a11y != null) {
+                a11y.awaitUiChange(minOf(pollMs.toLong().coerceAtLeast(40L), left))
+            } else {
+                delay(minOf(pollMs.toLong(), left))
+            }
         }
-        ToolResult.text("wait_and_tap('$text') timed out after ${timeoutMs}ms ($polls polls)", isError = true)
+        ToolResult.text("wait_and_tap('$text') timed out after ${timeoutMs}ms ($polls checks)", isError = true)
+    }
+
+    private fun macroFile(): File = File(context.filesDir, "bridge_macros.json")
+
+    private fun loadMacros(): MutableMap<String, JsonArray> {
+        val f = macroFile()
+        if (!f.exists()) return linkedMapOf()
+        return runCatching {
+            val obj = macroJson.parseToJsonElement(f.readText()).jsonObject
+            obj.mapValues { (_, v) -> v.jsonArray }.toMutableMap()
+        }.getOrDefault(linkedMapOf())
+    }
+
+    private fun saveMacros(map: Map<String, JsonArray>) {
+        val obj = buildJsonObject {
+            map.forEach { (k, v) -> put(k, v) }
+        }
+        macroFile().writeText(obj.toString())
+    }
+
+    private fun bindMacroParams(steps: JsonArray, params: JsonObject?): JsonArray {
+        if (params == null || params.isEmpty()) return steps
+        var raw = steps.toString()
+        for ((k, v) in params) {
+            val replacement = runCatching { v.jsonPrimitive.content }.getOrDefault("")
+            raw = raw.replace("{{$k}}", replacement)
+        }
+        return runCatching { macroJson.parseToJsonElement(raw).jsonArray }.getOrDefault(steps)
     }
 
     private suspend fun typeIn(query: String, value: String, submitQuery: String): ToolResult = withContext(Dispatchers.IO) {
@@ -951,30 +1124,64 @@ class BridgeTools(private val context: Context) {
         val logs = mutableListOf<String>()
         var hadError = false
         val defaultPoll = if (BridgeAccessibilityService.isConnected) 25 else 500
+        val autoSettle = args.bool("auto_settle") ?: true
+        val diffUi = args.bool("diff_ui") ?: false
+        val a11y = BridgeAccessibilityService.instance
+        val mutatingActions = setOf("tap", "long_press", "swipe", "tap_text", "wait_and_tap", "tap_index", "scroll", "back", "home", "ensure_app", "launch_app")
 
-        for ((i, el) in steps.withIndex()) {
-            val step = runCatching { el.jsonObject }.getOrNull()
-            if (step == null) {
-                logs.add("[$i] invalid step object")
-                hadError = true
-                break
+        // Support saving/running/listing Opensky-style on-device macros
+        val expandedSteps = mutableListOf<JsonObject>()
+        for (el in steps) {
+            val st = runCatching { el.jsonObject }.getOrNull() ?: continue
+            if (st.str("action").lowercase() == "run_macro") {
+                val name = st.str("name")
+                val saved = loadMacros()[name]
+                if (saved != null) {
+                    val bound = bindMacroParams(saved, st["params"] as? JsonObject)
+                    bound.mapNotNull { runCatching { it.jsonObject }.getOrNull() }.forEach { expandedSteps.add(it) }
+                    continue
+                }
             }
+            expandedSteps.add(st)
+        }
+
+        for ((i, step) in expandedSteps.withIndex()) {
             val action = step.str("action").lowercase()
+            val t0 = System.currentTimeMillis()
             val stepRes: ToolResult = when (action) {
                 "wake" -> runShell("input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard && cmd statusbar collapse", 8)
                 "launch_app" -> launchApp(step.str("package_name").ifBlank { step.str("package").ifBlank { "com.box.gallery" } }, step.str("activity"))
                 "ensure_app" -> {
                     val pkg = step.str("package_name").ifBlank { step.str("package").ifBlank { "com.box.gallery" } }
                     runShell("cmd statusbar collapse", 4)
-                    val curPkg = BridgeAccessibilityService.instance?.rootInActiveWindow?.packageName?.toString().orEmpty()
+                    val curPkg = a11y?.rootInActiveWindow?.packageName?.toString().orEmpty()
                     if (curPkg == pkg) ToolResult.text("already in $pkg") else launchApp(pkg, step.str("activity"))
                 }
                 "tap", "long_press", "swipe", "text", "keyevent", "back", "home", "recents" -> inputAction(step)
+                "scroll" -> {
+                    val dir = step.str("direction").ifBlank { "down" }
+                    if (a11y != null && a11y.scrollDirection(dir)) {
+                        ToolResult.text("scroll $dir via a11y-direct (5ms)")
+                    } else {
+                        val (w, h) = getScreenSize()
+                        val y1 = if (dir == "up") (h * 0.30).toInt() else (h * 0.72).toInt()
+                        val y2 = if (dir == "up") (h * 0.75).toInt() else (h * 0.25).toInt()
+                        inputAction(buildJsonObject {
+                            put("action", "swipe")
+                            put("x", w / 2); put("y", y1); put("x2", w / 2); put("y2", y2); put("duration_ms", 200)
+                        })
+                    }
+                }
                 "tap_text" -> waitAndTap(
                     text = step.str("text").ifBlank { step.str("query") },
                     timeoutMs = (step.int("timeout_ms") ?: 1_200).coerceIn(100, 15_000),
                     pollMs = defaultPoll,
                     index = step.int("index") ?: 0,
+                    longPress = step.bool("long_press") ?: false,
+                )
+                "tap_index" -> tapIndex(
+                    index = step.int("index") ?: -1,
+                    expectText = step.str("expect_text"),
                     longPress = step.bool("long_press") ?: false,
                 )
                 "tap_if_found" -> {
@@ -989,6 +1196,41 @@ class BridgeTools(private val context: Context) {
                     index = step.int("index") ?: 0,
                     longPress = step.bool("long_press") ?: false,
                 )
+                "expect_text" -> expectText(
+                    text = step.str("text").ifBlank { step.str("query") },
+                    state = step.str("state"),
+                )
+                "wait_settled" -> {
+                    if (a11y != null) {
+                        val (changed, ms) = a11y.awaitSettled(
+                            actionStartMs = t0,
+                            reactTimeoutMs = (step.int("react_ms") ?: 500).toLong(),
+                            quietMs = (step.int("quiet_ms") ?: 200).toLong(),
+                            maxTotalMs = (step.int("timeout_ms") ?: 1_500).toLong(),
+                        )
+                        ToolResult.text("settled in ${ms}ms (changed=$changed)")
+                    } else {
+                        delay(250)
+                        ToolResult.text("settled (fallback 250ms)")
+                    }
+                }
+                "save_macro" -> {
+                    val name = step.str("name")
+                    val macroSteps = step["steps"] as? JsonArray
+                    if (name.isBlank() || macroSteps == null) {
+                        ToolResult.text("save_macro requires name and steps[]", isError = true)
+                    } else {
+                        val all = loadMacros()
+                        all[name] = macroSteps
+                        saveMacros(all)
+                        ToolResult.text("saved macro '$name' (${macroSteps.size} steps)")
+                    }
+                }
+                "list_macros" -> {
+                    val all = loadMacros()
+                    ToolResult.text(if (all.isEmpty()) "(no saved macros)" else all.entries.joinToString(", ") { "${it.key}(${it.value.size})" })
+                }
+                "run_macro" -> ToolResult.text("macro '${step.str("name")}' not found", isError = true)
                 "type_in" -> typeIn(
                     query = step.str("query").ifBlank { step.str("text_field") },
                     value = step.str("value"),
@@ -1014,8 +1256,16 @@ class BridgeTools(private val context: Context) {
                 "shell" -> runShell(step.str("command"), step.int("timeout_seconds") ?: 25)
                 else -> ToolResult.text("Unsupported sequence action: $action", isError = true)
             }
+            val dispMs = System.currentTimeMillis() - t0
+            var settleTag = ""
+            if (!stepRes.isError && autoSettle && a11y != null && action in mutatingActions && step.bool("settle") != false) {
+                val (changed, settleMs) = a11y.awaitSettled(actionStartMs = t0, reactTimeoutMs = 450L, quietMs = 180L, maxTotalMs = 1_200L)
+                settleTag = " [disp=${dispMs}ms settle=${settleMs}ms${if (!changed) " NO_PROGRESS front=${a11y.currentPackage}" else ""}]"
+            } else {
+                settleTag = " [disp=${dispMs}ms]"
+            }
             val summary = stepRes.content.firstOrNull()?.get("text")?.jsonPrimitive?.content.orEmpty().replace('\n', ' ').take(180)
-            logs.add("[$i] $action -> ${if (stepRes.isError) "ERR" else "OK"}: $summary")
+            logs.add("[$i] $action -> ${if (stepRes.isError) "ERR" else "OK"}: $summary$settleTag")
             if (stepRes.isError && step.bool("continue_on_error") != true) {
                 hadError = true
                 break
@@ -1024,7 +1274,7 @@ class BridgeTools(private val context: Context) {
 
         val outBlocks = mutableListOf<JsonObject>()
         val report = StringBuilder()
-        report.appendLine("=== SEQUENCE (${logs.size}/${steps.size} steps) ===")
+        report.appendLine("=== SEQUENCE (${logs.size}/${expandedSteps.size} steps) ===")
         logs.forEach { report.appendLine(it) }
 
         if (args.bool("include_ui") ?: true) {
@@ -1032,7 +1282,7 @@ class BridgeTools(private val context: Context) {
             val (w, h) = getScreenSize()
             report.appendLine()
             report.appendLine("=== FINAL_UI ===")
-            report.appendLine(err ?: formatUiNodes(nodes, w, h, "", false))
+            report.appendLine(err ?: formatUiNodes(nodes, w, h, "", false, diffMode = diffUi))
         }
 
         val logFilter = args.str("logcat_filter")

@@ -12,6 +12,7 @@ import android.provider.Settings
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import com.box.bridge.shell.ShellEngine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
@@ -26,6 +27,10 @@ data class FastUiNode(
     val cls: String,
     val clickable: Boolean,
     val editable: Boolean,
+    val enabled: Boolean,
+    val checked: Boolean,
+    val selected: Boolean,
+    val layer: String,
     val left: Int,
     val top: Int,
     val right: Int,
@@ -37,7 +42,7 @@ data class FastUiNode(
 
 class BridgeAccessibilityService : AccessibilityService() {
 
-    private val uiChangeFlow = MutableSharedFlow<Long>(replay = 0, extraBufferCapacity = 4)
+    private val uiChangeFlow = MutableSharedFlow<Long>(replay = 0, extraBufferCapacity = 16)
 
     @Volatile
     var currentPackage: String = ""
@@ -50,7 +55,7 @@ class BridgeAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        BridgeState.log("A11Y", "Fast UI Engine v2 connected (event-driven 3ms direct click + 10ms UI tree)")
+        BridgeState.log("A11Y", "Fast UI Engine v2.3 connected (Freefall settle + Opensky controls + 3ms direct click)")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -73,32 +78,111 @@ class BridgeAccessibilityService : AccessibilityService() {
 
     /** Suspends until the next Android window/content change event or timeout. */
     suspend fun awaitUiChange(timeoutMs: Long): Boolean {
-        return withTimeoutOrNull(timeoutMs.coerceIn(40L, 5_000L)) {
+        return withTimeoutOrNull(timeoutMs.coerceIn(20L, 5_000L)) {
             uiChangeFlow.first()
             true
         } ?: false
     }
 
+    /**
+     * Port of Freefall's settle.py (Act-or-Wait) using event-driven Accessibility events:
+     * 1. Waits up to [reactTimeoutMs] for the first UI change after [actionStartMs].
+     * 2. Once changed, waits until events stay quiet for [quietMs] (no animation/churn),
+     *    capped at [maxTotalMs] so it never hangs on tickers or spinners.
+     * Returns Pair(changed, elapsedMs).
+     */
+    suspend fun awaitSettled(
+        actionStartMs: Long,
+        reactTimeoutMs: Long = 650L,
+        quietMs: Long = 200L,
+        maxTotalMs: Long = 1_500L,
+    ): Pair<Boolean, Long> {
+        val hardDeadline = actionStartMs + maxTotalMs.coerceIn(150L, 5_000L)
+        val reactDeadline = minOf(actionStartMs + reactTimeoutMs.coerceIn(80L, 3_000L), hardDeadline)
+
+        // Phase 1: wait for first reaction
+        while (lastUiChangeMs <= actionStartMs) {
+            val left = reactDeadline - System.currentTimeMillis()
+            if (left <= 0L) {
+                return false to (System.currentTimeMillis() - actionStartMs)
+            }
+            awaitUiChange(minOf(left, 120L))
+        }
+
+        // Phase 2: wait for quiet window (screen finished animating)
+        while (true) {
+            val now = System.currentTimeMillis()
+            if (now >= hardDeadline) {
+                return true to (now - actionStartMs)
+            }
+            val quietFor = now - lastUiChangeMs
+            if (quietFor >= quietMs) {
+                return true to (now - actionStartMs)
+            }
+            val waitSlice = minOf(quietMs - quietFor, hardDeadline - now).coerceAtLeast(15L)
+            awaitUiChange(waitSlice)
+        }
+    }
+
+    private fun cleanText(raw: CharSequence?): String {
+        if (raw == null) return ""
+        val sb = StringBuilder(raw.length)
+        var prevSpace = false
+        for (ch in raw) {
+            // Drop zero-width/format chars (Freefall elements.py _clean_text)
+            val type = Character.getType(ch)
+            if (type == Character.FORMAT.toInt()) continue
+            if (ch.isWhitespace()) {
+                if (!prevSpace && sb.isNotEmpty()) {
+                    sb.append(' ')
+                    prevSpace = true
+                }
+            } else {
+                sb.append(ch)
+                prevSpace = false
+            }
+            if (sb.length >= 200) break
+        }
+        return sb.toString().trim()
+    }
+
     fun dumpNodes(): List<FastUiNode> {
         val out = mutableListOf<FastUiNode>()
-        val roots = mutableListOf<AccessibilityNodeInfo>()
+        // Prioritize highest-layer windows first (dialogs, sheets, popovers) per Freefall elements.py LAYERS
+        val orderedRoots = mutableListOf<Pair<String, AccessibilityNodeInfo>>()
         runCatching {
-            val active = rootInActiveWindow
-            if (active != null) roots.add(active)
             val allWins = windows
             if (!allWins.isNullOrEmpty()) {
-                for (w in allWins) {
+                val sorted = allWins
+                    .filter { it.root != null && it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+                    .sortedByDescending { it.layer }
+                val topLayer = sorted.firstOrNull()?.layer ?: 0
+                for (w in sorted) {
                     val r = w.root ?: continue
-                    if (roots.none { it == r }) roots.add(r)
+                    val layerTag = when {
+                        w.type == AccessibilityWindowInfo.TYPE_SYSTEM -> "system"
+                        sorted.size > 1 && w.layer == topLayer && w.isFocused &&
+                            (w.title?.toString()?.contains("dialog", ignoreCase = true) == true || w.layer > sorted.last().layer) -> "dialog"
+                        else -> ""
+                    }
+                    if (orderedRoots.none { it.second == r }) {
+                        orderedRoots.add(layerTag to r)
+                    }
                 }
             }
+            val active = rootInActiveWindow
+            if (active != null && orderedRoots.none { it.second == active }) {
+                orderedRoots.add(0, "" to active)
+            }
         }
+
         val rect = Rect()
-        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+        fun walk(node: AccessibilityNodeInfo?, depth: Int, layerTag: String) {
             if (node == null || depth > 32 || out.size >= 400) return
             if (!node.isVisibleToUser) return
-            val text = node.text?.toString()?.trim().orEmpty()
-            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val isPwd = node.isPassword
+            val text = if (isPwd) "[hidden]" else cleanText(node.text)
+            val desc = cleanText(node.contentDescription)
             val resId = node.viewIdResourceName?.substringAfterLast('/')?.trim().orEmpty()
             val clickable = node.isClickable || node.isFocusable
             val editable = node.isEditable
@@ -114,6 +198,10 @@ class BridgeAccessibilityService : AccessibilityService() {
                             cls = cls,
                             clickable = clickable,
                             editable = editable,
+                            enabled = node.isEnabled,
+                            checked = node.isChecked,
+                            selected = node.isSelected,
+                            layer = layerTag,
                             left = rect.left,
                             top = rect.top,
                             right = rect.right,
@@ -124,11 +212,11 @@ class BridgeAccessibilityService : AccessibilityService() {
             }
             val count = node.childCount
             for (i in 0 until count) {
-                walk(node.getChild(i), depth + 1)
+                walk(node.getChild(i), depth + 1, layerTag)
             }
         }
-        for (root in roots) {
-            walk(root, 0)
+        for ((layerTag, root) in orderedRoots) {
+            walk(root, 0, layerTag)
         }
         return out
     }
@@ -136,20 +224,33 @@ class BridgeAccessibilityService : AccessibilityService() {
     /**
      * Ultra-fast direct AccessibilityNodeInfo click (~3ms, zero gesture animation delay).
      * Walks up to a clickable parent if the matched text node itself is not clickable.
-     * Returns matched label on success, or null to let caller fall back to coordinate gesture.
+     * Searches highest-layer windows (dialogs/sheets) first.
      */
     fun clickNodeDirect(query: String, index: Int = 0, longPress: Boolean = false): String? {
         val q = query.trim().lowercase()
         if (q.isEmpty()) return null
-        val root = rootInActiveWindow ?: return null
+        val roots = mutableListOf<AccessibilityNodeInfo>()
+        runCatching {
+            val allWins = windows
+            if (!allWins.isNullOrEmpty()) {
+                allWins
+                    .filter { it.root != null && it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+                    .sortedByDescending { it.layer }
+                    .forEach { w -> w.root?.let { r -> if (roots.none { it == r }) roots.add(r) } }
+            }
+            val active = rootInActiveWindow
+            if (active != null && roots.none { it == active }) roots.add(0, active)
+        }
+        if (roots.isEmpty()) return null
+
         val wordRegex = Regex("\\b" + Regex.escape(q) + "\\b")
         val matches = mutableListOf<Triple<Int, Int, Pair<String, AccessibilityNodeInfo>>>()
 
-        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+        fun walk(node: AccessibilityNodeInfo?, depth: Int, winRank: Int) {
             if (node == null || depth > 32) return
-            if (!node.isVisibleToUser) return
-            val t = node.text?.toString()?.trim().orEmpty()
-            val d = node.contentDescription?.toString()?.trim().orEmpty()
+            if (!node.isVisibleToUser || !node.isEnabled) return
+            val t = if (node.isPassword) "" else cleanText(node.text)
+            val d = cleanText(node.contentDescription)
             val r = node.viewIdResourceName?.substringAfterLast('/')?.trim().orEmpty()
             val tl = t.lowercase()
             val dl = d.lowercase()
@@ -163,13 +264,14 @@ class BridgeAccessibilityService : AccessibilityService() {
             }
             if (score >= 0) {
                 val label = t.ifBlank { d.ifBlank { r } }
-                matches.add(Triple(score, if (node.isClickable) 0 else 1, label to node))
+                val priority = (score * 10) + winRank
+                matches.add(Triple(priority, if (node.isClickable) 0 else 1, label to node))
             }
             for (i in 0 until node.childCount) {
-                walk(node.getChild(i), depth + 1)
+                walk(node.getChild(i), depth + 1, winRank)
             }
         }
-        walk(root, 0)
+        roots.forEachIndexed { idx, root -> walk(root, 0, idx) }
         if (matches.isEmpty()) return null
         val sorted = matches.sortedWith(compareBy({ it.first }, { it.second }))
         val (label, matchedNode) = sorted.getOrElse(index.coerceAtLeast(0)) { sorted.first() }.third
@@ -177,7 +279,7 @@ class BridgeAccessibilityService : AccessibilityService() {
         val action = if (longPress) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
         var cur: AccessibilityNodeInfo? = matchedNode
         var hops = 0
-        while (cur != null && hops < 5) {
+        while (cur != null && hops < 6) {
             val capable = if (longPress) cur.isLongClickable else cur.isClickable
             if (capable && cur.performAction(action)) {
                 return label

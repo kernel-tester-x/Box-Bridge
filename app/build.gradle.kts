@@ -17,7 +17,7 @@ android {
         minSdk = 31
         targetSdk = 36
         versionCode = 10 + ciRunNumber
-        versionName = "2.5.1"
+        versionName = "2.6.0"
 
         ndk.abiFilters += "arm64-v8a"
         vectorDrawables.useSupportLibrary = true
@@ -79,7 +79,11 @@ android {
 
 tasks.matching { it.name == "preBuild" }.configureEach {
     doFirst {
-        listOf("tools/ci/apply_ui_polish.py", "tools/ci/wire_v251_fixes.py").forEach { rel ->
+        listOf(
+            "tools/ci/apply_ui_polish.py",
+            "tools/ci/wire_v251_fixes.py",
+            "tools/ci/wire_v260_upgrade.py",
+        ).forEach { rel ->
             val script = rootProject.file(rel)
             if (script.exists()) {
                 val proc = ProcessBuilder("python3", script.absolutePath)

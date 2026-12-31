@@ -250,7 +250,8 @@ object LiveStatusOverlay {
         val view = container ?: return
         val svc = BridgeAccessibilityService.instance
         val wm = svc?.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-        runCatching { wm?.removeViewImmediate(view) }\n        container = null
+        runCatching { wm?.removeViewImmediate(view) }
+        container = null
         dotView = null
         modeBadgeView = null
         labelView = null

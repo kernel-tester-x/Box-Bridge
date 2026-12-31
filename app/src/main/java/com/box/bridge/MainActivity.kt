@@ -8,12 +8,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.DisposableEffect
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.box.bridge.shell.ShellEngine
 import com.box.bridge.ui.BridgeAppScreen
 import com.box.bridge.ui.glass.GlassSettings
+import com.box.bridge.ui.glass.MotionSettings
 import com.box.bridge.ui.glass.ProvideGlassHaptics
+import com.box.bridge.ui.theme.ClearAppearance
 import com.box.bridge.ui.theme.ClearTheme
 
 class MainActivity : ComponentActivity() {
@@ -21,12 +25,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         GlassSettings.load(this)
+        MotionSettings.load(this)
+        ClearAppearance.load(this)
         ShellEngine.init(this)
-
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-        )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -37,7 +38,30 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            ClearTheme(dark = true) {
+            val isDark = isSystemInDarkTheme()
+            DisposableEffect(isDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isDark) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT,
+                        )
+                    },
+                    navigationBarStyle = if (isDark) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT,
+                        )
+                    },
+                )
+                onDispose {}
+            }
+
+            ClearTheme(dark = isDark) {
                 ProvideGlassHaptics {
                     BridgeAppScreen()
                 }

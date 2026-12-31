@@ -5,15 +5,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
-import java.util.Base64
-
 val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
 val persistentKeystore = file("box-bridge.jks")
-val encodedKeystore = rootProject.file("tools/ci/signing/box-bridge.jks.b64")
-if (!persistentKeystore.exists() && encodedKeystore.exists()) {
-    val cleanB64 = encodedKeystore.readText().replace(Regex("\\s+"), "")
-    persistentKeystore.writeBytes(Base64.getDecoder().decode(cleanB64))
-}
 
 android {
     namespace = "com.box.bridge"
@@ -24,7 +17,7 @@ android {
         minSdk = 31
         targetSdk = 36
         versionCode = 10 + ciRunNumber
-        versionName = "1.4.0"
+        versionName = "1.5.0"
 
         ndk.abiFilters += "arm64-v8a"
         vectorDrawables.useSupportLibrary = true

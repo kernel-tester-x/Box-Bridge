@@ -7,6 +7,7 @@ import com.box.bridge.service.BridgeKillSwitch
 import com.box.bridge.service.BridgePrefs
 import com.box.bridge.service.BridgeState
 import com.box.bridge.service.LiveStatusOverlay
+import com.box.bridge.service.LiveTalkMode
 import com.box.bridge.service.SkydiveOverlay
 import com.box.bridge.shell.ShellEngine
 import io.ktor.http.ContentType
@@ -73,7 +74,9 @@ class McpHttpServer(private val context: Context) {
                         put("version", BuildConfig.VERSION_NAME)
                         put("shell", ShellEngine.status.value.label)
                         put("mode", BridgeKillSwitch.mode.id)
+                        put("live_talk", LiveTalkMode.isEnabled())
                         put("tap_style", BridgeKillSwitch.tapStyle.id)
+                        put("turbo_speed", BridgeKillSwitch.turboSpeed)
                         put("tools", tools.descriptors.size + SkydiveTools.descriptors.size)
                     }
                     call.respondText(payload.toString(), ContentType.Application.Json)
@@ -177,14 +180,14 @@ class McpHttpServer(private val context: Context) {
                                         put("name", "bridge_exec")
                                         put(
                                             "description",
-                                            "Universal single-permission dispatcher for Box Bridge Android. Runs ANY Box Bridge tool by name (instant_command, show_numbers, tap_number, draw_callout, clear_overlay, set_execution_mode, stop_automation, screenshot, ui_elements, tap_element, run_sequence, run_shell, device_full_telemetry, install_apk_from_url, show_status_banner, etc.). Approve once with Always Allow to avoid repeated permission popups."
+                                            "Universal single-permission dispatcher for Box Bridge Android. Runs ANY Box Bridge tool by name (instant_command, show_numbers, tap_number, draw_callout, clear_overlay, set_execution_mode, get_voice_commands, stop_automation, screenshot, ui_elements, tap_element, run_sequence, run_shell, device_full_telemetry, install_apk_from_url, show_status_banner, etc.). Approve once with Always Allow to avoid repeated permission popups."
                                         )
                                         put("inputSchema", buildJsonObject {
                                             put("type", "object")
                                             put("properties", buildJsonObject {
                                                 put("tool", buildJsonObject {
                                                     put("type", "string")
-                                                    put("description", "Exact Box Bridge tool name (e.g. 'instant_command', 'show_numbers', 'tap_number', 'screenshot', 'tap_element', 'run_sequence')")
+                                                    put("description", "Exact Box Bridge tool name (e.g. 'instant_command', 'show_numbers', 'tap_number', 'set_execution_mode', 'get_voice_commands', 'screenshot')")
                                                 })
                                                 put("args", buildJsonObject {
                                                     put("type", "object")
@@ -233,7 +236,6 @@ class McpHttpServer(private val context: Context) {
                                 rawToolName to rawToolArgs
                             }
 
-                            // Resolve human app names ("YouTube", "WhatsApp", "Settings") in launch_app
                             val effectiveArgs = if (effectiveTool == "launch_app") {
                                 val rawPkg = rawEffectiveArgs["package_name"]?.jsonPrimitive?.content
                                     ?: rawEffectiveArgs["package"]?.jsonPrimitive?.content
@@ -276,6 +278,7 @@ class McpHttpServer(private val context: Context) {
                                 SkydiveTools.handles(effectiveTool) -> {
                                     if (effectiveTool != "stop_automation") {
                                         BridgeKillSwitch.reset()
+                                        BridgeKillSwitch.nextEpoch()
                                     }
                                     BridgeState.recordToolCall(effectiveTool)
                                     val t0 = System.currentTimeMillis()
@@ -291,6 +294,7 @@ class McpHttpServer(private val context: Context) {
                                 }
                                 else -> {
                                     BridgeKillSwitch.reset()
+                                    BridgeKillSwitch.nextEpoch()
                                     LiveStatusOverlay.onToolStart(effectiveTool, effectiveArgs)
                                     val res = tools.call(effectiveTool, effectiveArgs)
                                     LiveStatusOverlay.onToolDone(effectiveTool, res.isError)
@@ -360,6 +364,7 @@ class McpHttpServer(private val context: Context) {
     }
 
     fun stop() {
+        LiveTalkMode.stop()
         SkydiveOverlay.hide()
         LiveStatusOverlay.hide()
         runCatching { server?.stop(500, 1500) }

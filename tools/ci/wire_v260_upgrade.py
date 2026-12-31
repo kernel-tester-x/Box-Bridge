@@ -190,7 +190,7 @@ patch_file(
             """        val cleaned = rawCmd.trim()
         if (cleaned.isEmpty()) return@withContext ToolResult.text("command is required", isError = true)
         val low = cleaned.lowercase()""",
-            """        val rawTrim = rawCmd.trim()
+            r"""        val rawTrim = rawCmd.trim()
         if (rawTrim.isEmpty()) return@withContext ToolResult.text("command is required", isError = true)
         val cleaned = rawTrim
             .replace(Regex("^(?:hey\\s+|ok\\s+|okay\\s+|bro\\s+|please\\s+|just\\s+|do\\s+do\\s+|can\\s+you\\s+|could\\s+you\\s+|i\\s+want\\s+you\\s+to\\s+|go\\s+ahead\\s+and\\s+)+", RegexOption.IGNORE_CASE), "")
@@ -214,14 +214,14 @@ patch_file(
         }""",
         ),
         (
-            """        val wordCount = cleaned.split(Regex("\\\\s+")).count { it.isNotBlank() }
+            r"""        val wordCount = cleaned.split(Regex("\\s+")).count { it.isNotBlank() }
         if (a11y != null && wordCount in 1..4 && cleaned.length >= 2) {""",
-            """        val wordCount = cleaned.split(Regex("\\\\s+")).count { it.isNotBlank() }
+            r"""        val wordCount = cleaned.split(Regex("\\s+")).count { it.isNotBlank() }
         if (a11y != null && a11y.currentPackage != "com.box.bridge" && wordCount in 1..3 && cleaned.length >= 2) {""",
         ),
         (
             """    private fun parseWhatsAppFlow(text: String): Pair<String, String>? {""",
-            """    private fun parseOpenWhatsAppChat(text: String): String? {
+            r"""    private fun parseOpenWhatsAppChat(text: String): String? {
         val patterns = listOf(
             Regex("^(?:open|show|check|go\\s+to)\\s+(?:my\\s+)?([A-Za-z0-9._-]+)(?:'s|s)?\\s+(?:like\\s+)?whatsapp(?:\\s+(?:account|chat|messages?))?$", RegexOption.IGNORE_CASE),
             Regex("^(?:open|show|check)\\s+whatsapp\\s+(?:for|of|to|with|chat\\s+with)\\s+(?:my\\s+)?([A-Za-z0-9._-]+(?:\\s+[A-Za-z0-9._-]+)?)$", RegexOption.IGNORE_CASE),

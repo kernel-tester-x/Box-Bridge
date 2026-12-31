@@ -931,29 +931,36 @@ class BridgeTools(private val context: Context) {
         return (res.exitCode == 0) to "shell(exit=${res.exitCode})"
     }
 
-    private suspend fun tapElement(query: String, index: Int, longPress: Boolean): ToolResult = withContext(Dispatchers.IO) {
+    private suspend fun tapElement(query: String, index: Int, longPress: Boolean, includeUi: Boolean = false): ToolResult = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext ToolResult.text("query is required", isError = true)
+        val t0 = System.currentTimeMillis()
         val a11y = BridgeAccessibilityService.instance
-        if (a11y != null) {
-            val directLabel = runCatching { a11y.clickNodeDirect(query, index, longPress) }.getOrNull()
-            if (directLabel != null) {
-                return@withContext ToolResult.text(
-                    "${if (longPress) "long_press" else "tap"} '$directLabel' via a11y-direct (3ms)"
-                )
+        val directLabel = a11y?.let { runCatching { it.clickNodeDirect(query, index, longPress) }.getOrNull() }
+        val ok: Boolean
+        val summary: String
+        if (directLabel != null) {
+            ok = true
+            summary = "${if (longPress) "long_press" else "tap"} '$directLabel' via a11y-direct (3ms)"
+        } else {
+            val (nodes, err) = dumpAndParseUi()
+            if (err != null) return@withContext ToolResult.text(err, isError = true)
+            val matches = rankNodeMatches(nodes, query)
+            if (matches.isEmpty()) {
+                return@withContext ToolResult.text("Element not found for query='$query'", isError = true)
             }
+            val target = matches.getOrElse(index.coerceAtLeast(0)) { matches.first() }
+            val (tapped, via) = performTapFast(target.cx, target.cy, longPress)
+            ok = tapped
+            summary = "${if (longPress) "long_press" else "tap"} '${target.label}' at (${target.cx},${target.cy}) via $via"
         }
-        val (nodes, err) = dumpAndParseUi()
-        if (err != null) return@withContext ToolResult.text(err, isError = true)
-        val matches = rankNodeMatches(nodes, query)
-        if (matches.isEmpty()) {
-            return@withContext ToolResult.text("Element not found for query='$query'", isError = true)
+        if (ok && includeUi) {
+            a11y?.awaitSettled(actionStartMs = t0, reactTimeoutMs = 450L, quietMs = 180L, maxTotalMs = 1_200L)
+            val (nodes, uiErr) = dumpAndParseUi()
+            val (w, h) = getScreenSize()
+            val uiBlock = uiErr ?: formatUiNodes(nodes, w, h, "", false)
+            return@withContext ToolResult.text("$summary\n\n=== FINAL_UI ===\n$uiBlock")
         }
-        val target = matches.getOrElse(index.coerceAtLeast(0)) { matches.first() }
-        val (ok, via) = performTapFast(target.cx, target.cy, longPress)
-        ToolResult.text(
-            "${if (longPress) "long_press" else "tap"} '${target.label}' at (${target.cx},${target.cy}) via $via",
-            isError = !ok,
-        )
+        ToolResult.text(summary, isError = !ok)
     }
 
     /**

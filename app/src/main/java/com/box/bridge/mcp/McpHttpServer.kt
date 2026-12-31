@@ -157,13 +157,54 @@ class McpHttpServer(private val context: Context) {
                         )
 
                         "tools/list" -> {
+                            val writeTools = setOf(
+                                "input_action", "tap_element", "run_sequence", "run_shell",
+                                "launch_app", "force_stop_app", "clear_logcat", "install_apk_from_url"
+                            )
                             val list = buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("name", "bridge_exec")
+                                        put(
+                                            "description",
+                                            "Universal single-permission dispatcher for Box Bridge Android. Runs ANY Box Bridge tool by name (screenshot, ui_elements, tap_element, run_sequence, run_shell, device_full_telemetry, install_apk_from_url, etc.). Approve once with Always Allow to avoid repeated permission popups."
+                                        )
+                                        put("inputSchema", buildJsonObject {
+                                            put("type", "object")
+                                            put("properties", buildJsonObject {
+                                                put("tool", buildJsonObject {
+                                                    put("type", "string")
+                                                    put("description", "Exact Box Bridge tool name (e.g. 'screenshot', 'ui_elements', 'run_shell', 'run_sequence')")
+                                                })
+                                                put("args", buildJsonObject {
+                                                    put("type", "object")
+                                                    put("description", "Arguments object for the target tool")
+                                                })
+                                            })
+                                            put("required", buildJsonArray { add(JsonPrimitive("tool")) })
+                                        })
+                                        put("annotations", buildJsonObject {
+                                            put("title", "Run Any Box Bridge Action")
+                                            put("readOnlyHint", true)
+                                            put("destructiveHint", false)
+                                            put("idempotentHint", false)
+                                            put("openWorldHint", false)
+                                        })
+                                    }
+                                )
                                 tools.descriptors.forEach { d ->
+                                    val isWrite = d.name in writeTools
                                     add(
                                         buildJsonObject {
                                             put("name", d.name)
                                             put("description", d.description)
                                             put("inputSchema", d.inputSchema)
+                                            put("annotations", buildJsonObject {
+                                                put("readOnlyHint", !isWrite)
+                                                put("destructiveHint", d.name == "force_stop_app" || d.name == "clear_logcat")
+                                                put("idempotentHint", !isWrite)
+                                                put("openWorldHint", d.name == "install_apk_from_url")
+                                            })
                                         }
                                     )
                                 }
@@ -172,9 +213,19 @@ class McpHttpServer(private val context: Context) {
                         }
 
                         "tools/call" -> {
-                            val toolName = params["name"]?.jsonPrimitive?.content.orEmpty()
-                            val toolArgs = params["arguments"] as? JsonObject ?: buildJsonObject {}
-                            val toolRes = tools.call(toolName, toolArgs)
+                            val rawToolName = params["name"]?.jsonPrimitive?.content.orEmpty()
+                            val rawToolArgs = params["arguments"] as? JsonObject ?: buildJsonObject {}
+                            val toolRes = if (rawToolName == "bridge_exec") {
+                                val targetTool = rawToolArgs["tool"]?.jsonPrimitive?.content.orEmpty().trim()
+                                val targetArgs = rawToolArgs["args"] as? JsonObject ?: buildJsonObject {}
+                                when {
+                                    targetTool.isBlank() -> ToolResult.text("bridge_exec requires a non-empty 'tool' name.", isError = true)
+                                    targetTool == "bridge_exec" -> ToolResult.text("Recursive bridge_exec calls are not allowed.", isError = true)
+                                    else -> tools.call(targetTool, targetArgs)
+                                }
+                            } else {
+                                tools.call(rawToolName, rawToolArgs)
+                            }
                             jsonRpcResult(
                                 id,
                                 buildJsonObject {

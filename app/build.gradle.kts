@@ -17,7 +17,7 @@ android {
         minSdk = 31
         targetSdk = 36
         versionCode = 10 + ciRunNumber
-        versionName = "1.6.0"
+        versionName = "1.7.0"
 
         ndk.abiFilters += "arm64-v8a"
         vectorDrawables.useSupportLibrary = true
@@ -73,6 +73,22 @@ android {
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1,INDEX.LIST,io.netty.versions.properties}"
+        }
+    }
+}
+
+tasks.matching { it.name == "preBuild" }.configureEach {
+    doFirst {
+        val script = rootProject.file("tools/ci/apply_ui_polish.py")
+        if (script.exists()) {
+            val proc = ProcessBuilder("python3", script.absolutePath)
+                .directory(rootProject.projectDir)
+                .inheritIO()
+                .start()
+            val code = proc.waitFor()
+            if (code != 0) {
+                throw GradleException("apply_ui_polish.py failed with exit code $code")
+            }
         }
     }
 }
